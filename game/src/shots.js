@@ -49,7 +49,7 @@ export function applyShot(state, name, { speciesById, toast }) {
       species: carp, kg: 1.92, seed: 42, distance: 0.62, tension: 63,
       stamina: 1.1, maxStamina: 1.6, mode: 'warn', modeTimer: 0.6,
       surgeWarn: 0.6, surging: false, snapGrace: 0, slackTimer: 0,
-      fishY: WATER_Y + 128, fishPhase: 2.2, jump: 0.32,
+      fishY: WATER_Y + 132, fishPhase: 2.2, jump: 0,
     };
     state.toast = { text: 'Golden Carp on! Read the tension.', until: 1e9 };
   } else if (name === 'bite') {
@@ -73,6 +73,7 @@ export function applyShot(state, name, { speciesById, toast }) {
     state.baitIndex = 2;
     state.timeOfDay = 0.88;
     state.dayCaught = 8;
+    state.quest = { text: 'Catch 2 fish after dusk', target: 2, reward: 60, kind: 'night', progress: 1, done: false };
     state.lastCatch = { species: koi, kg: 1.74, value: 612, seed: 77, isNewSpecies: true, isRecord: false };
     state.creel.push({ species: koi, kg: 1.74, value: 612, seed: 77 });
     state.log['moon-koi'] = { count: 1, bestKg: 1.74 };

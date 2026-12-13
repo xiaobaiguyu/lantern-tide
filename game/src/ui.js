@@ -340,7 +340,7 @@ export function drawCatchCard(ctx, state, time) {
   glow.addColorStop(1, 'rgba(127,212,232,0)');
   ctx.fillStyle = glow;
   ctx.fillRect(x + 8, y + 8, 408, h - 16);
-  drawFish(ctx, sp, x + 216, y + 200 + Math.sin(time * 1.8) * 7, 272, 1, swim, 1, c.seed);
+  drawFish(ctx, sp, x + 226, y + 200 + Math.sin(time * 1.8) * 7, 248, 1, swim, 1, c.seed);
   // Text stack.
   const tx = x + 440;
   ctx.textBaseline = 'middle';
