@@ -4,7 +4,31 @@
 
 import { SPOTS, BAITS, UPGRADES, SPECIES, rarityStars, phaseName, clockLabel } from './species.js';
 import { drawFish } from './fish.js';
-import { W, H } from './render.js';
+import { W, H, WATER_Y } from './render.js';
+
+// Angler rank: a long-arc goal beside the daily market order. Score blends
+// fish landed, species met and perfect hooks, so variety beats grinding.
+const RANKS = [
+  { at: 0, title: 'Novice' },
+  { at: 8, title: 'Pier Hand' },
+  { at: 18, title: 'Lantern Angler' },
+  { at: 36, title: 'Tide Reader' },
+  { at: 60, title: 'Market Favorite' },
+  { at: 90, title: 'Lantern Master' },
+];
+export function rankOf(state) {
+  const score = state.totalCaught
+    + Object.keys(state.log).length * 4
+    + (state.perfectHooks || 0) * 2;
+  let i = 0;
+  while (i + 1 < RANKS.length && score >= RANKS[i + 1].at) i++;
+  const next = RANKS[i + 1] || null;
+  return {
+    title: RANKS[i].title, score,
+    nextTitle: next ? next.title : null,
+    toNext: next ? next.at - score : 0,
+  };
+}
 
 export const FONT = '"Segoe UI", system-ui, -apple-system, sans-serif';
 export const SERIF = 'Georgia, "Times New Roman", serif';
@@ -98,6 +122,7 @@ export function drawHUD(ctx, state, pal) {
   drawButton(ctx, btns.log, 'L Log', { active: state.phase === 'log', fontSize: 15.5 });
   // Clock with a little sun/moon dial under the bar, left side.
   drawClock(ctx, state, pal);
+  drawRankChip(ctx, state);
   if (state.quest && !state.quest.done) drawQuest(ctx, state);
   if (state.toast && state.toast.until > state.time) drawToast(ctx, state);
 }
@@ -171,6 +196,130 @@ function drawQuest(ctx, state) {
   ctx.fillStyle = '#eaf2fa';
   ctx.font = `600 15.5px ${FONT}`;
   ctx.fillText(`${q.text}  ${Math.min(q.progress, q.target)}/${q.target}  (+${q.reward}c)`, x + 14, y + 37);
+}
+
+// Rank + next goal, stacked under the clock so both arcs are always visible.
+function drawRankChip(ctx, state) {
+  const rank = rankOf(state);
+  const x = 24, y = 128;
+  roundRect(ctx, x, y, 196, 40, 12);
+  ctx.fillStyle = 'rgba(10,20,36,0.62)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,205,120,0.4)';
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+  ctx.fillStyle = '#ffd97a';
+  ctx.font = `700 15px ${FONT}`;
+  ctx.fillText(`★ ${rank.title}`, x + 12, y + 15);
+  ctx.fillStyle = '#a9c6de';
+  ctx.font = `600 12.5px ${FONT}`;
+  ctx.fillText(rank.nextTitle
+    ? `${rank.toNext} pts to ${rank.nextTitle}`
+    : 'Top of the pier. Legend status.', x + 12, y + 32);
+}
+
+// Bite forecast: honest interest, never a countdown. It blends how long the
+// bait has soaked with how close the shadow has drifted, and names only the
+// shadow's size — the species stays a surprise until the plunge.
+export function drawBiteForecast(ctx, state) {
+  const total = Math.max(0.1, state.waitTotal || 1);
+  const soaked = Math.min(1, Math.max(0, 1 - state.waitTimer / total));
+  const a = state.approacher;
+  const b = state.bobber;
+  const prox = a && b
+    ? 1 - Math.min(1, Math.abs(a.x - b.x) / 320) : 0;
+  const sizeScore = a ? Math.min(1, a.len / 190) : 0;
+  // Deliberately fuzzy: a forecast, never a countdown timer in disguise.
+  const interest = Math.min(0.95, soaked * 0.5 + prox * 0.3 + sizeScore * 0.2);
+  const stage = interest < 0.35 ? 'The water is quiet…'
+    : interest < 0.65 ? 'A shadow is circling'
+      : interest < 0.88 ? 'It is closing in…'
+        : 'Get ready — any moment!';
+  const size = !a ? '' : a.len < 105 ? 'small shadow'
+    : a.len < 145 ? 'medium shadow' : 'large shadow';
+  const w = 440, x = (W - w) / 2, y = H - 122;
+  roundRect(ctx, x, y, w, 52, 14);
+  ctx.fillStyle = 'rgba(8,16,30,0.72)';
+  ctx.fill();
+  ctx.strokeStyle = interest >= 0.88
+    ? 'rgba(255,217,122,0.85)' : 'rgba(180,205,230,0.35)';
+  ctx.lineWidth = 1.4;
+  ctx.stroke();
+  ctx.fillStyle = '#a9c6de';
+  ctx.font = `700 12.5px ${FONT}`;
+  ctx.fillText('BITE FORECAST', x + 16, y + 16);
+  ctx.fillStyle = interest >= 0.88 ? '#ffd97a' : '#eaf2fa';
+  ctx.font = `700 15.5px ${FONT}`;
+  ctx.textAlign = 'right';
+  ctx.fillText(size ? `${size} · ${stage}` : stage, x + w - 16, y + 16);
+  ctx.textAlign = 'left';
+  roundRect(ctx, x + 16, y + 28, w - 32, 12, 6);
+  ctx.fillStyle = 'rgba(255,255,255,0.12)';
+  ctx.fill();
+  const grad = ctx.createLinearGradient(x, 0, x + w, 0);
+  grad.addColorStop(0, '#3fa7d6');
+  grad.addColorStop(0.7, '#7fe0a8');
+  grad.addColorStop(1, '#ffd94d');
+  ctx.fillStyle = grad;
+  if (interest > 0.02) {
+    roundRect(ctx, x + 16, y + 28, (w - 32) * interest, 12, 6);
+    ctx.fill();
+  }
+}
+
+// Depth ruler on the right edge: the spot's true depth in metres, with a
+// live marker for the bobber, the approaching shadow or the fighting fish.
+export function drawDepthRuler(ctx, state) {
+  const spot = SPOTS[state.spotIndex];
+  const maxM = Math.round(spot.depth * 9.4); // reeds 4m · pier 6m · channel 8m
+  const x = W - 46, top = WATER_Y + 6, bottom = H - 88;
+  const yOf = (m) => top + (Math.min(maxM, Math.max(0, m)) / maxM) * (bottom - top);
+  roundRect(ctx, x - 8, top - 30, 46, bottom - top + 44, 12);
+  ctx.fillStyle = 'rgba(8,16,30,0.55)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(180,205,230,0.28)';
+  ctx.lineWidth = 1.1;
+  ctx.stroke();
+  ctx.fillStyle = '#a9c6de';
+  ctx.font = `700 11px ${FONT}`;
+  ctx.textAlign = 'center';
+  ctx.fillText('DEPTH', x + 15, top - 18);
+  ctx.font = `600 11.5px ${FONT}`;
+  for (let m = 0; m <= maxM; m++) {
+    const y = yOf(m);
+    ctx.strokeStyle = 'rgba(234,242,250,0.5)';
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + (m % 2 === 0 ? 12 : 7), y);
+    ctx.stroke();
+    if (m % 2 === 0) ctx.fillText(`${m}m`, x + 24, y + 1);
+  }
+  // Where the action is, in metres below the surface.
+  let markM = null;
+  let markLabel = '';
+  if (state.phase === 'fighting' && state.fight) {
+    markM = ((state.fight.fishY - WATER_Y) / (H - WATER_Y)) * maxM;
+    markLabel = 'fish';
+  } else if ((state.phase === 'waiting' || state.phase === 'bite') && state.approacher) {
+    markM = ((state.approacher.y - WATER_Y) / (H - WATER_Y)) * maxM;
+    markLabel = 'shadow';
+  } else if (state.phase === 'aim' || state.phase === 'charging') {
+    markM = maxM * (0.3 + 0.6 * (state.phase === 'charging' ? state.power : 0.35));
+    markLabel = 'cast';
+  }
+  if (markM !== null) {
+    const y = yOf(markM);
+    ctx.fillStyle = '#ffd94d';
+    ctx.beginPath();
+    ctx.moveTo(x - 4, y);
+    ctx.lineTo(x - 14, y - 6);
+    ctx.lineTo(x - 14, y + 6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.font = `700 11px ${FONT}`;
+    ctx.fillText(markLabel, x + 15, bottom + 12);
+  }
+  ctx.textAlign = 'left';
 }
 
 function drawToast(ctx, state) {
@@ -249,6 +398,7 @@ export function drawTensionMeter(ctx, fight, time, lineLevel = 0) {
     : fight.surging ? 'IT RUNS! EASE OFF!'
     : fight.tension > snapLine ? '⚠ LINE SINGING — RELEASE NOW!'
     : slackDanger ? 'TOO SLACK — REEL, OR IT SHAKES FREE!'
+    : fight.mode === 'tired' ? 'IT IS TIRED — REEL NOW, STEADY!'
     : 'LINE TENSION — hold to reel, release on the run';
   ctx.fillStyle = (fight.surgeWarn > 0 && Math.sin(time * 14) > 0) || fight.surging
     || fight.tension > snapLine || (slackDanger && Math.sin(time * 10) > 0)
@@ -297,7 +447,46 @@ export function drawTensionMeter(ctx, fight, time, lineLevel = 0) {
   ctx.fill();
   ctx.fillStyle = '#eaf2fa';
   ctx.font = `600 13.5px ${FONT}`;
-  ctx.fillText(`🐟 ${fight.species.name} · ${Math.max(0, fight.distance * 42).toFixed(0)} m out`, x, dy - 8);
+  const gradeTag = fight.hookGrade === 'perfect' ? ' · ★ PERFECT HOOK'
+    : fight.hookGrade === 'good' ? ' · good hook' : '';
+  ctx.fillText(`🐟 ${fight.species.name} · ${Math.max(0, fight.distance * 42).toFixed(0)} m out${gradeTag}`, x, dy - 8);
+  // Control + stamina: who is winning, at a glance. Control blends keeping
+  // the needle safe, wearing the fish down and closing the distance; the
+  // stamina bar shows exactly when the tired windows will lengthen.
+  const t = fight.tension;
+  const safeScore = t < 25 ? (t / 25) * 0.6
+    : t <= 75 ? 0.75 + 0.25 * (1 - Math.abs(t - 50) / 25)
+      : Math.max(0, 0.75 - (t - 75) / 40);
+  const staminaLeft = fight.maxStamina > 0
+    ? Math.min(1, Math.max(0, fight.stamina / fight.maxStamina)) : 0;
+  const control = Math.round(100 * Math.min(1, Math.max(0,
+    safeScore * 0.45 + (1 - staminaLeft) * 0.3 + (1 - fight.distance) * 0.25)));
+  const cy = y + h + 12;
+  const half = (w - 16) / 2;
+  const miniBar = (bx, frac, color, text) => {
+    roundRect(ctx, bx, cy, half, 17, 8);
+    ctx.fillStyle = 'rgba(8,16,30,0.78)';
+    ctx.fill();
+    if (frac > 0.02) {
+      ctx.fillStyle = color;
+      roundRect(ctx, bx + 2, cy + 2, (half - 4) * Math.min(1, frac), 13, 6);
+      ctx.fill();
+    }
+    ctx.font = `700 12.5px ${FONT}`;
+    ctx.strokeStyle = 'rgba(6,14,24,0.65)';
+    ctx.lineWidth = 3;
+    ctx.strokeText(text, bx + 9, cy + 9);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(text, bx + 9, cy + 9);
+  };
+  miniBar(x, control / 100,
+    control >= 65 ? '#7fe0a8' : control >= 40 ? '#ffd94d' : '#ff9a7a',
+    `CONTROL ${control}%`);
+  miniBar(x + half + 16, staminaLeft,
+    fight.mode === 'tired' ? '#7fd4e8' : '#e88ca0',
+    fight.mode === 'tired'
+      ? `FISH STAMINA ${Math.round(staminaLeft * 100)}% · TIRED`
+      : `FISH STAMINA ${Math.round(staminaLeft * 100)}%`);
 }
 
 export function drawTitle(ctx, state, time) {
@@ -319,8 +508,8 @@ export function drawTitle(ctx, state, time) {
   ctx.fillText('Read the water. Bring home a story.', cx, 268);
   const lines = [
     'Aim with the mouse · hold to charge the cast · release to throw',
-    'Nibbles lie. When the bobber plunges and the fish-shadow glows — CLICK!',
-    'Hold to reel. When it telegraphs a run, let go or the line snaps.',
+    'Watch the bite forecast and depth ruler. Nibbles lie — strike the plunge!',
+    'Strike fast for a PERFECT HOOK. Hold to reel; let go when it runs.',
     'Sell at the market (B), check the log (L), change spot (1·2·3) and bait (Q).',
   ];
   ctx.font = `600 19.5px ${FONT}`;
@@ -374,11 +563,16 @@ export function drawCatchCard(ctx, state, time) {
   ctx.fillText(rarityStars(sp.rarity), tx, y + 140);
   ctx.fillStyle = '#eaf2fa';
   ctx.font = `600 22px ${FONT}`;
-  ctx.fillText(`${c.kg.toFixed(2)} kg`, tx, y + 178);
+  const gradeText = c.hookGrade === 'perfect' ? ' · ★ PERFECT HOOK'
+    : c.hookGrade === 'good' ? ' · good hook'
+      : c.hookGrade === 'late' ? ' · late hook' : '';
+  ctx.fillText(`${c.kg.toFixed(2)} kg${gradeText}`, tx, y + 178);
   drawCoin(ctx, tx + 12, y + 216, 12);
   ctx.fillStyle = '#ffd97a';
   ctx.font = `700 24px ${FONT}`;
-  ctx.fillText(`${c.value} coins at market`, tx + 32, y + 217);
+  ctx.fillText(c.autoSoldFor
+    ? `creel full — sold on the spot for ${c.autoSoldFor}c`
+    : `${c.value} coins at market`, tx + 32, y + 217);
   ctx.fillStyle = '#b9d2e6';
   ctx.font = `italic 500 17.5px ${SERIF}`;
   wrapText(ctx, sp.note, tx, y + 262, w - 472, 24);
@@ -551,6 +745,14 @@ export function drawLog(ctx, state, time) {
   ctx.font = `600 17px ${FONT}`;
   const found = Object.keys(state.log).length;
   ctx.fillText(`${found} of ${SPECIES.length} species met. The rest are still out there, judging you.`, 140, 162);
+  const rank = rankOf(state);
+  ctx.fillStyle = '#ffd97a';
+  ctx.font = `700 16px ${FONT}`;
+  ctx.textAlign = 'right';
+  ctx.fillText(`★ ${rank.title} · ${state.totalCaught} landed`
+    + (rank.nextTitle ? ` · ${rank.toNext} pts to ${rank.nextTitle}` : ''),
+  1108, 162);
+  ctx.textAlign = 'left';
   drawButton(ctx, { x: 1128, y: 96, w: 44, h: 44 }, '✕', { fontSize: 20 });
   const cols = 4;
   SPECIES.forEach((sp, i) => {
@@ -609,10 +811,11 @@ export function drawDayEnd(ctx, state) {
     ['Coins earned', `${state.dayEarned}c`],
     ['Best catch', state.dayBest ? `${state.dayBest.species.name} (${state.dayBest.kg.toFixed(2)} kg)` : '—'],
     ['Species in log', `${Object.keys(state.log).length}/${SPECIES.length}`],
+    ['Angler rank', `★ ${rankOf(state).title}`],
     ['Purse', `${state.coins}c`],
   ];
   rows.forEach(([k, v], i) => {
-    const y = 300 + i * 42;
+    const y = 290 + i * 38;
     ctx.textAlign = 'left';
     ctx.fillStyle = '#a9c6de';
     ctx.font = `600 19px ${FONT}`;

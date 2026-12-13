@@ -15,12 +15,21 @@ then sell the catch at the night market and buy better gear for tomorrow.
 
 - **Aim** with the mouse, **hold** mouse / SPACE to charge the cast,
   **release** to throw. Far water holds rarer fish.
-- **Read the bite.** Nibbles are small lying dips. A real bite plunges the
-  bobber and lights the fish's glowing silhouette under it — the Lantern
-  Reflection. Click / SPACE inside the hook window.
+- **Read the bite.** A bite-forecast bar tracks the shadow circling your
+  bait (size and intent, never the species), and a depth ruler on the right
+  shows how deep it holds — rarer fish swim deeper. Nibbles are small lying
+  dips. A real bite plunges the bobber and lights the fish's glowing
+  silhouette under it — the Lantern Reflection. Click / SPACE inside the
+  hook window: strike fast for a **PERFECT HOOK** that stuns the fish, and
+  a missed strike circles back once with a wider window.
 - **Fight with tension, not mashing.** Hold to reel and keep the needle in
-  the green band. The fish flashes and shows an arrow before it runs:
+  the green band while the control meter and the fish's stamina bar show
+  who is winning. The fish flashes and shows an arrow before it runs:
   let go, or the line sings and snaps. Too much slack and it shakes free.
+  When it tires, the windows lengthen — that is your moment.
+- **Climb the ranks.** Market orders pay daily bonuses, and your angler
+  rank (Novice → Lantern Master) grows with fish landed, species met and
+  perfect hooks, always showing the next goal.
 - **Sell and upgrade** at the night market (**B**): rod, silk line, paper
   lantern, woven creel, river shrimp, glow lure. The ledger shows exactly
   what the day was worth.
@@ -29,8 +38,9 @@ then sell the catch at the night market and buy better gear for tomorrow.
   to the ★★★★★ Moon Koi that only rises at night.
 - Spots **1·2·3**, bait **Q**, reel in **X**, music **M**, market orders
   pay bonuses. A fishing day lasts about six minutes; then the next dawn.
-  Coins, gear, the log book and the current order persist between visits
-  (localStorage), so tomorrow really is tomorrow.
+  Coins, gear, the creel, the log book, your rank progress and the current
+  order persist between visits (localStorage), so tomorrow really is
+  tomorrow.
 
 Every sound is synthesised with WebAudio — water, plops, the bite bell, a
 line that literally sings higher as tension climbs, and a plucked pentatonic

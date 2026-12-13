@@ -13,6 +13,7 @@ import { ANGLER_X, DECK_Y, rodTip, drawAngler, drawLine, drawBobber } from './an
 import {
   drawHUD, drawHint, drawPowerMeter, drawTensionMeter, drawTitle,
   drawCatchCard, drawShop, drawLog, drawDayEnd, hudButtons, shopButtons,
+  drawBiteForecast, drawDepthRuler,
 } from './ui.js';
 import { initAudio, sfx, setLineTension, tickMusic } from './audio.js';
 import { applyShot } from './shots.js';
@@ -51,8 +52,9 @@ export const state = {
   creel: [], log: {}, dayCaught: 0, dayEarned: 0, dayBest: null, totalCaught: 0,
   quest: null, toast: null, lastCatch: null,
   aimAngle: -0.62, power: 0, powerDir: 1, castSwing: -1,
-  bobber: null, castDist: 0, waitTimer: 0, nibbleTimer: 0, nibbleDip: 0,
-  biteTimer: 0, biteSpecies: null, approacher: null,
+  bobber: null, castDist: 0, waitTimer: 0, waitTotal: 0, nibbleTimer: 0, nibbleDip: 0,
+  biteTimer: 0, biteWindow: 1.1, biteSpecies: null, approacher: null,
+  lastHookGrade: null, perfectHooks: 0,
   fight: null, ambient: [], particles: [], ripples: [], bubbles: [],
   mouse: { x: 900, y: 300, down: false }, keys: {}, muted: false,
   reelSpin: 0, shake: 0, bendVis: 0.06, bendVel: 0, landedAt: undefined,
@@ -92,6 +94,13 @@ function saveGame() {
       spotIndex: state.spotIndex, baitIndex: state.baitIndex,
       ownedBaits: state.ownedBaits, upgrades: state.upgrades,
       log: state.log, totalCaught: state.totalCaught,
+      // The creel is real money: unsold fish must survive a refresh too.
+      creel: state.creel.map((f) => ({
+        id: f.species.id, kg: f.kg, seed: f.seed,
+        isNewSpecies: !!f.isNewSpecies, isRecord: !!f.isRecord,
+        hookGrade: f.hookGrade || null,
+      })),
+      perfectHooks: state.perfectHooks, hooksSeen: state.hooksSeen,
       quest: state.quest, questIndex, muted: state.muted,
     }));
   } catch { /* private mode / quota: the game simply does not persist */ }
@@ -110,10 +119,13 @@ function loadGame() {
     state.spotIndex = clampInt(s.spotIndex, 0, SPOTS.length - 1, 1);
     state.baitIndex = clampInt(s.baitIndex, 0, BAITS.length - 1, 0);
     if (Array.isArray(s.ownedBaits)) {
-      const owned = s.ownedBaits.filter((id) => BAITS.some((b) => b.id === id));
-      if (owned.length) state.ownedBaits = owned;
+      const owned = [...new Set(s.ownedBaits.filter((id) => BAITS.some((b) => b.id === id)))];
+      if (!owned.includes('worm')) owned.unshift('worm'); // the free bait is always owned
+      state.ownedBaits = owned;
     }
-    if (!state.ownedBaits.includes(state.bait.id)) state.baitIndex = 0;
+    if (!state.ownedBaits.includes(state.bait.id)) {
+      state.baitIndex = BAITS.findIndex((b) => state.ownedBaits.includes(b.id));
+    }
     if (s.upgrades && typeof s.upgrades === 'object') {
       for (const up of UPGRADES) {
         state.upgrades[up.id] = clampInt(s.upgrades[up.id], 0, up.max, 0);
@@ -124,15 +136,41 @@ function loadGame() {
         if (!SPECIES.some((sp) => sp.id === id) || !entry) continue;
         state.log[id] = {
           count: clampInt(entry.count, 0, 99999, 0),
-          bestKg: Number.isFinite(entry.bestKg) ? Math.max(0, entry.bestKg) : 0,
+          bestKg: Number.isFinite(entry.bestKg)
+            ? Math.min(10, Math.max(0, entry.bestKg)) : 0,
         };
       }
     }
     state.totalCaught = clampInt(s.totalCaught, 0, 999999, 0);
-    if (s.quest && QUESTS.some((q) => q.kind === s.quest.kind)) {
+    state.perfectHooks = clampInt(s.perfectHooks, 0, 999999, 0);
+    state.hooksSeen = clampInt(s.hooksSeen, 0, 999999, 0);
+    if (Array.isArray(s.creel)) {
+      // Rebuild each fish from the species table and re-price it: a tampered
+      // save can neither invent species nor inflate market value.
+      state.creel = s.creel
+        .filter((f) => f && SPECIES.some((sp) => sp.id === f.id))
+        .slice(0, state.creelCap)
+        .map((f) => {
+          const sp = speciesById(f.id);
+          const kg = Number.isFinite(f.kg)
+            ? Math.min(sp.size[1], Math.max(sp.size[0], f.kg)) : sp.size[0];
+          return {
+            species: sp, kg, value: valueOf(sp, kg),
+            seed: clampInt(f.seed, 0, 99999, 1),
+            isNewSpecies: !!f.isNewSpecies, isRecord: !!f.isRecord,
+            hookGrade: ['perfect', 'good', 'late'].includes(f.hookGrade)
+              ? f.hookGrade : null,
+          };
+        });
+    }
+    // Rebuild the order from its template: text, target and reward always
+    // come from QUESTS, never from the save file.
+    const template = s.quest
+      && QUESTS.find((q) => q.text === s.quest.text && q.kind === s.quest.kind);
+    if (template) {
       state.quest = {
-        ...s.quest,
-        progress: clampInt(s.quest.progress, 0, 99999, 0),
+        ...template,
+        progress: clampInt(s.quest.progress, 0, template.target, 0),
         done: !!s.quest.done,
       };
       questIndex = clampInt(s.questIndex, 0, 99999, questIndex);
@@ -202,9 +240,10 @@ function startDay() {
   saveGame();
 }
 
-function beginCharge() {
+function beginCharge(source = 'mouse') {
   if (state.phase !== 'aim') return;
   state.phase = 'charging';
+  state.chargeSource = source; // only the hand that charged may release it
   state.power = 0;
   state.powerDir = 1;
 }
@@ -240,8 +279,11 @@ function bobberLands() {
     state.bait, state.upgrades.lantern, rand);
   state.approacher = {
     sp: state.biteSpecies,
-    x: b.x + rr(190, 330) * (rand() < 0.7 ? 1 : -1),
-    y: WATER_Y + 96 + state.spot.depth * 120 + rr(-24, 40),
+    // Clamped on-screen: a far cast must not send the shadow off-canvas.
+    x: Math.min(1230, Math.max(450, b.x + rr(190, 330) * (rand() < 0.7 ? 1 : -1))),
+    // Rarer fish hold deeper water — the depth ruler tells the truth.
+    y: WATER_Y + 84 + state.spot.depth * 100
+      + (state.biteSpecies.rarity - 1) * 22 + rr(-18, 30),
     len: 74 + state.biteSpecies.rarity * 26,
     phase: rr(0, 9),
   };
@@ -250,7 +292,13 @@ function bobberLands() {
 function scheduleBite() {
   const attract = state.bait.attract * (1 + state.upgrades.lantern * 0.08);
   // Clamped both ways: good bait shortens the wait, never deletes it.
+  // The very first cast of a career bites fast — nobody learns from staring.
   state.waitTimer = Math.min(7.5, Math.max(1.7, rr(2.6, 6.4) / attract));
+  if (state.hooksSeen === 0 && state.totalCaught === 0) {
+    state.waitTimer = Math.min(state.waitTimer, 2.8);
+  }
+  state.secondChanceUsed = false;
+  state.waitTotal = state.waitTimer; // the bite forecast reads against this
   state.nibbleTimer = rr(0.9, 1.8);
   state.nibbleDip = 0;
 }
@@ -260,7 +308,8 @@ function startBite() {
   // The hook window: generous, but not forever. A new angler's first two
   // bites linger a touch longer while the tell is being learned; rare fish
   // never secretly shorten it.
-  state.biteWindow = state.hooksSeen < 2 ? 1.3 : 1.1;
+  state.biteWindow = (state.hooksSeen < 2 ? 1.3 : 1.1)
+    + (state.secondChanceUsed ? 0.25 : 0); // the circle-back bite lingers
   state.biteTimer = state.biteWindow;
   state.hooksSeen++;
   sfx.bite();
@@ -274,18 +323,34 @@ function startBite() {
 function hookFish() {
   const sp = state.biteSpecies;
   const kg = rollWeightKg(sp, rand);
-  state.phase = 'fighting';
-  sfx.hook();
+  // Perfect-hook judgement: reaction time inside the window is graded.
+  // A perfect set stuns the fish (less stamina, calmer line) — a reward
+  // for reading the tell, never free coins that would warp the market.
+  const reaction = Math.max(0, (state.biteWindow || 1.1) - state.biteTimer);
+  const grade = reaction <= 0.4 ? 'perfect' : reaction <= 0.75 ? 'good' : 'late';
+  state.lastHookGrade = grade;
+  if (grade === 'perfect') state.perfectHooks++;
+  const staminaCut = grade === 'perfect' ? 0.85 : grade === 'good' ? 0.94 : 1;
+  // State first, effects after: a sound failure can never strand the game
+  // in a fighting phase with no fish on the line.
   state.fight = {
-    species: sp, kg, seed: Math.floor(rr(1, 9999)),
+    species: sp, kg, seed: Math.floor(rr(1, 9999)), hookGrade: grade,
     distance: Math.max(0.3, state.castDist),
-    tension: 38, stamina: sp.stamina, maxStamina: sp.stamina,
+    tension: grade === 'perfect' ? 30 : 38,
+    stamina: sp.stamina * staminaCut, maxStamina: sp.stamina,
     mode: 'calm', modeTimer: rr(1.6, 3.2), surgeWarn: 0, surging: false,
     snapGrace: 0, slackTimer: 0, fishY: WATER_Y + 110 + state.spot.depth * 130,
     fishPhase: rr(0, 9), jump: 0,
   };
-  burst(state.bobber.x, WATER_Y + 2, 26, '#eaf8ff', 170);
-  toast(`${sp.name} on! Read the tension.`, 2);
+  state.phase = 'fighting';
+  sfx.hook();
+  if (grade === 'perfect' && sfx.perfect) sfx.perfect();
+  burst(state.bobber.x, WATER_Y + 2, 26,
+    grade === 'perfect' ? '#ffd97a' : '#eaf8ff', 170);
+  toast(grade === 'perfect'
+    ? `PERFECT HOOK! ${sp.name} is stunned — reel!`
+    : grade === 'good' ? `Good hook! ${sp.name} on!`
+      : `${sp.name} on! Read the tension.`, 2.2);
 }
 
 function loseFish(reason) {
@@ -314,17 +379,21 @@ function landFish() {
     count: (entry?.count || 0) + 1,
     bestKg: Math.max(entry?.bestKg || 0, f.kg),
   };
-  const caught = { species: sp, kg: f.kg, value, seed: f.seed, isNewSpecies, isRecord };
+  const caught = {
+    species: sp, kg: f.kg, value, seed: f.seed, isNewSpecies, isRecord,
+    hookGrade: f.hookGrade || null, autoSoldFor: 0,
+  };
   state.lastCatch = caught;
   state.dayCaught++;
   state.totalCaught++;
   if (!state.dayBest || value > state.dayBest.value) state.dayBest = caught;
   if (state.creel.length >= state.creelCap) {
-    const auto = Math.round(value * 0.8);
-    state.coins += auto;
-    state.dayEarned += auto;
-    toast(`Creel full — sold on the spot for ${auto}c.`, 3);
-    questProgress('earn', auto);
+    // Sold on the spot at 80%; the catch card says so plainly instead of
+    // a toast the quest banner would immediately overwrite.
+    caught.autoSoldFor = Math.round(value * 0.8);
+    state.coins += caught.autoSoldFor;
+    state.dayEarned += caught.autoSoldFor;
+    questProgress('earn', caught.autoSoldFor);
   } else {
     state.creel.push(caught);
   }
@@ -404,6 +473,8 @@ function openPanel(phase) {
 }
 function closePanel() {
   state.phase = state.returnPhase || 'aim';
+  // Never return to a wait with no bobber in the water (soft-lock guard).
+  if (state.phase === 'waiting' && !state.bobber) state.phase = 'aim';
   sfx.page();
 }
 
@@ -480,7 +551,18 @@ function update(dt) {
   if (state.phase === 'bite') {
     state.biteTimer -= dt;
     if (state.bobber && fxRand() < dt * 9) ripple(state.bobber.x, WATER_Y + 10, true);
-    if (state.biteTimer <= 0) loseFish('missed');
+    if (state.biteTimer <= 0) {
+      if (!state.secondChanceUsed && state.bobber) {
+        // One circle-back per cast: a missed strike is a lesson, not a loss.
+        state.secondChanceUsed = true;
+        state.phase = 'waiting';
+        state.waitTimer = rr(1.4, 2.4);
+        state.waitTotal = state.waitTimer;
+        state.nibbleTimer = rr(0.7, 1.2);
+        toast('It circles back — one more chance, wider window!', 2.6);
+        sfx.escape();
+      } else loseFish('missed');
+    }
   }
   if (state.phase === 'fighting') updateFight(dt);
   state.shake = Math.max(0, state.shake - dt * 2.4);
@@ -488,7 +570,7 @@ function update(dt) {
 
 function updateWaiting(dt) {
   const b = state.bobber;
-  if (!b) return;
+  if (!b) { state.phase = 'aim'; return; } // self-heal, never soft-lock
   if (b.settle !== undefined) b.settle += dt;
   state.waitTimer -= dt;
   state.nibbleTimer -= dt;
@@ -504,7 +586,8 @@ function updateWaiting(dt) {
     const a = state.approacher;
     const targetX = b.x + Math.sin(state.time * 0.9) * 26;
     a.x += (targetX - a.x) * Math.min(1, dt * 0.55);
-    a.y += ((WATER_Y + 92 + state.spot.depth * 90) - a.y) * Math.min(1, dt * 0.4);
+    a.y += ((WATER_Y + 84 + state.spot.depth * 84
+      + (a.sp.rarity - 1) * 20) - a.y) * Math.min(1, dt * 0.4);
     a.phase += dt * 6;
     if (fxRand() < dt * 2.2 && state.bubbles.length < 40) {
       state.bubbles.push({ x: a.x + fxr(-30, 30), y: a.y - 14, r: fxr(1.6, 4), alpha: 0.55, vy: fxr(16, 30) });
@@ -515,6 +598,7 @@ function updateWaiting(dt) {
 
 function updateFight(dt) {
   const f = state.fight;
+  if (!f) { state.phase = 'aim'; return; } // self-heal, never crash-loop
   const reeling = state.mouse.down || state.keys[' '];
   f.fishPhase += dt * (4 + f.species.fight * 3.4);
   f.modeTimer -= dt;
@@ -546,10 +630,12 @@ function updateFight(dt) {
     const inSafe = f.tension >= 25 && f.tension <= 75;
     const tiredBonus = f.mode === 'tired' ? 1.85 : 1;
     const spentBonus = f.stamina <= 0 ? 1.45 : 1; // a beaten fish comes quietly
-    const rate = (0.030 + state.upgrades.rod * 0.006) * tiredBonus * spentBonus
+    // Combined cap: tired + spent must not turn the endgame into a formality.
+    const wearBonus = Math.min(2.2, tiredBonus * spentBonus);
+    const rate = (0.030 + state.upgrades.rod * 0.006) * wearBonus
       * (inSafe ? 1.3 : 0.82) / (0.62 + f.species.fight * 0.5);
     f.distance -= rate * dt * 3.1;
-    const rise = (6.5 + f.species.fight * 4.2) * (f.surging ? 3.1 : 1) * (f.mode === 'tired' ? 0.45 : 1);
+    const rise = (6.5 + f.species.fight * 4.2) * (f.surging ? 2.8 : 1) * (f.mode === 'tired' ? 0.45 : 1);
     f.tension += rise * dt / rodBonus;
     f.stamina = Math.max(0, f.stamina - dt * (inSafe ? 0.16 : 0.08));
   } else {
@@ -565,7 +651,7 @@ function updateFight(dt) {
   if (f.tension > snapLine) {
     f.snapGrace += dt;
     state.shake = 1;
-    if (f.snapGrace > 0.38) { loseFish('snap'); return; }
+    if (f.snapGrace > 0.45) { loseFish('snap'); return; }
   } else f.snapGrace = Math.max(0, f.snapGrace - dt * 2);
   if (f.tension < 7 && f.mode !== 'tired') {
     f.slackTimer += dt;
@@ -575,7 +661,8 @@ function updateFight(dt) {
   // The fish itself: depth, jumps near the pier, spray on surges. Spray is
   // timed, not per-frame random, so it reads as one animal thrashing.
   const fishX = fishScreenX(f);
-  f.fishY += ((WATER_Y + 92 + state.spot.depth * 120 - f.distance * 26) - f.fishY) * Math.min(1, dt * 1.6);
+  f.fishY += ((WATER_Y + 84 + state.spot.depth * 104
+    + (f.species.rarity - 1) * 18 - f.distance * 26) - f.fishY) * Math.min(1, dt * 1.6);
   state.splashTimer -= dt;
   if (f.surging && state.splashTimer <= 0) {
     state.splashTimer = 0.16;
@@ -585,7 +672,11 @@ function updateFight(dt) {
     state.splashTimer = 0.3;
     ripple(fishX, WATER_Y + 12, false); // it gathers itself under the surface
   }
-  if (f.distance < 0.34 && rand() < dt * 1.5) f.jump = 1;
+  // Cosmetic stream: jump timing must not reshuffle the next bite.
+  if (f.distance < 0.34 && f.jump <= 0 && fxRand() < dt * 1.5) {
+    f.jump = 1;
+    burst(fishX, WATER_Y + 4, 10, '#dff4ff', 120);
+  }
   f.jump = Math.max(0, f.jump - dt * 1.7);
   if (f.distance <= 0.045) landFish();
 }
@@ -679,6 +770,10 @@ function draw() {
   ctx.restore();
 
   if (state.phase !== 'title') drawHUD(ctx, state, pal);
+  if (['aim', 'charging', 'waiting', 'bite', 'fighting'].includes(state.phase)) {
+    drawDepthRuler(ctx, state);
+  }
+  if (state.phase === 'waiting') drawBiteForecast(ctx, state);
   if (state.phase === 'charging') drawPowerMeter(ctx, state.power);
   if (state.phase === 'fighting' && state.fight) {
     drawTensionMeter(ctx, state.fight, state.time, state.upgrades.line);
@@ -739,8 +834,7 @@ function drawAmbientFish(pal) {
     ctx.rotate(f.jump > 0 ? -0.5 * Math.sin(Math.min(1, f.jump) * Math.PI) : Math.sin(f.fishPhase * 0.6) * 0.07);
     ctx.translate(-x, -y);
     drawFish(ctx, f.species, x, y, 128 + f.species.rarity * 30 + f.kg * 9, dir, f.fishPhase, 1, f.seed, exert);
-    ctx.restore();
-    if (f.jump > 0.15 && fxRand() < 0.5) burst(x, WATER_Y + 4, 2, '#dff4ff', 110);
+    ctx.restore(); // drawing never spawns particles; update owns effects
   }
 }
 
@@ -901,23 +995,30 @@ function pressAction(p) {
 
   if (state.phase === 'aim') beginCharge();
   else if (state.phase === 'bite') hookFish();
-  else if (state.phase === 'waiting') {
-    // Clicking at a nibble scares the fish off for a while.
-    state.waitTimer += rr(2.2, 3.6);
-    state.nibbleDip = 0;
-    toast('Too soon! That was only a nibble…', 2.2);
-    sfx.escape();
-    if (state.approacher) state.approacher.x += 130;
+  else if (state.phase === 'waiting') scareFish();
+}
+
+// Striking at a nibble scares the fish off — mouse and SPACE alike. The
+// penalty is capped so frantic clicking can never stretch one wait forever.
+function scareFish() {
+  state.waitTimer = Math.min(state.waitTotal + 4, state.waitTimer + rr(2.2, 3.6));
+  state.nibbleDip = 0;
+  toast('Too soon! That was only a nibble…', 2.2);
+  sfx.escape();
+  if (state.approacher) {
+    state.approacher.x = Math.min(1230, state.approacher.x + 130);
   }
 }
 
-function releaseAction() {
-  if (state.phase === 'charging') releaseCast();
+function releaseAction(source = 'mouse') {
+  if (state.phase === 'charging' && state.chargeSource === source) releaseCast();
 }
 
 function setSpot(i) {
   if (state.spotIndex === i) return;
-  if (['fighting', 'bite', 'casting'].includes(state.phase)) return;
+  // Only from a settled rod: never mid-charge, mid-panel or mid-fight.
+  // (Panel + spot key used to strand the game in a bobber-less wait.)
+  if (!['aim', 'waiting', 'landed'].includes(state.phase)) return;
   state.spotIndex = i;
   state.bobber = null;
   state.approacher = null;
@@ -925,15 +1026,23 @@ function setSpot(i) {
   spawnAmbient();
   sfx.page();
   toast(`${state.spot.name} — ${state.spot.blurb}`, 2.8);
+  saveGame();
 }
 
 function cycleBait() {
+  // Bait is chosen before the cast; swapping mid-wait would rewrite a bite
+  // that was already rolled with the old bait.
+  if (!['aim', 'landed'].includes(state.phase)) {
+    if (state.phase === 'waiting') toast('Reel in (X) to change bait.', 1.8);
+    return;
+  }
   const owned = BAITS.filter((b) => state.ownedBaits.includes(b.id));
   const cur = owned.indexOf(state.bait);
   const next = owned[(cur + 1) % owned.length];
   state.baitIndex = BAITS.indexOf(next);
   sfx.page();
   toast(`Bait: ${next.name}`, 1.8);
+  saveGame();
 }
 
 canvas.addEventListener('pointermove', (e) => {
@@ -956,11 +1065,16 @@ window.addEventListener('pointerup', () => {
   state.mouse.down = false;
   releaseAction();
 });
-// Losing focus must never leave a phantom hand reeling (or charging) forever.
+// Losing focus must never leave a phantom hand reeling forever — and a
+// charge interrupted by blur/cancel is cancelled, never auto-cast.
 function clearHeldInput() {
   state.mouse.down = false;
   state.keys = {};
-  releaseAction();
+  if (state.phase === 'charging') {
+    state.phase = 'aim';
+    state.power = 0;
+    state.powerDir = 1;
+  }
 }
 window.addEventListener('pointercancel', clearHeldInput);
 window.addEventListener('blur', clearHeldInput);
@@ -980,8 +1094,9 @@ window.addEventListener('keydown', (e) => {
     if (state.phase === 'title') startDay();
     else if (state.phase === 'dayend') { state.day++; startDay(); }
     else if (state.phase === 'landed') state.phase = state.timeOfDay >= 1 ? 'dayend' : 'aim';
-    else if (state.phase === 'aim') beginCharge();
+    else if (state.phase === 'aim') beginCharge('space');
     else if (state.phase === 'bite') hookFish();
+    else if (state.phase === 'waiting') scareFish();
   }
   if (key === '1' || key === '2' || key === '3') setSpot(Number(key) - 1);
   if (key === 'q') cycleBait();
@@ -996,7 +1111,7 @@ window.addEventListener('keydown', (e) => {
 window.addEventListener('keyup', (e) => {
   const key = e.key.toLowerCase();
   state.keys[key] = false;
-  if (key === ' ') releaseAction();
+  if (key === ' ') releaseAction('space');
 });
 
 function resize() {

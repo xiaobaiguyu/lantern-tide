@@ -8,6 +8,8 @@ function base(state) {
   state.frozen = true;
   state.day = 2;
   state.coins = 284;
+  state.totalCaught = 23;
+  state.perfectHooks = 4;
   state.dayCaught = 7;
   state.dayEarned = 196;
   state.ownedBaits = ['worm', 'shrimp', 'glow'];
@@ -46,7 +48,8 @@ export function applyShot(state, name, { speciesById, toast }) {
     state.timeOfDay = 0.74;
     state.aimAngle = -0.5;
     state.fight = {
-      species: carp, kg: 1.92, seed: 42, distance: 0.62, tension: 63,
+      species: carp, kg: 1.92, seed: 42, hookGrade: 'perfect',
+      distance: 0.62, tension: 63,
       stamina: 1.1, maxStamina: 1.6, mode: 'warn', modeTimer: 0.6,
       surgeWarn: 0.6, surging: false, snapGrace: 0, slackTimer: 0,
       fishY: WATER_Y + 132, fishPhase: 2.2, jump: 0,
@@ -74,7 +77,10 @@ export function applyShot(state, name, { speciesById, toast }) {
     state.timeOfDay = 0.88;
     state.dayCaught = 8;
     state.quest = { text: 'Catch 2 fish after dusk', target: 2, reward: 60, kind: 'night', progress: 1, done: false };
-    state.lastCatch = { species: koi, kg: 1.74, value: 612, seed: 77, isNewSpecies: true, isRecord: false };
+    state.lastCatch = {
+      species: koi, kg: 1.74, value: 612, seed: 77,
+      isNewSpecies: true, isRecord: false, hookGrade: 'perfect',
+    };
     state.creel.push({ species: koi, kg: 1.74, value: 612, seed: 77 });
     state.log['moon-koi'] = { count: 1, bestKg: 1.74 };
     state.toast = null;

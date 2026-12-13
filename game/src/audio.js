@@ -83,6 +83,7 @@ export const sfx = {
   nibble() { tone(880, 0.07, 'sine', 0.07); },
   bite() { tone(1318, 0.28, 'triangle', 0.3); tone(1975, 0.34, 'sine', 0.2, null, 0.05); splash(0.2, 0.3, 1100); },
   hook() { tone(660, 0.12, 'triangle', 0.22, 990); splash(0.26, 0.4, 1300); },
+  perfect() { [1318, 1760, 2349].forEach((f, i) => tone(f, 0.32, 'triangle', 0.16, null, i * 0.06)); },
   reelClick() { tone(2100 + Math.random() * 500, 0.03, 'square', 0.035); },
   surge() { splash(0.3, 0.5, 800); tone(196, 0.4, 'sawtooth', 0.05, 147); },
   snap() { tone(1800, 0.2, 'square', 0.14, 300); splash(0.18, 0.3, 1000); },
