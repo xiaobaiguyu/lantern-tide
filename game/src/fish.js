@@ -155,11 +155,16 @@ function drawJunk(ctx, sp, len, bend) {
 
 // Draw one fish centred at (x, y), facing `dir` (+1 right, -1 left).
 // `swim` is a phase in radians; `alpha` lets distant shadows stay shadowy.
-export function drawFish(ctx, sp, x, y, len, dir, swim, alpha = 1, seed = 1) {
+// `exert` 0..1 is how hard the fish is working: calm cruising barely bends,
+// a surging fish throws its whole rear half into every stroke.
+export function drawFish(ctx, sp, x, y, len, dir, swim, alpha = 1, seed = 1, exert = 0.35) {
   const plan = BODY[sp.shape] || BODY.deep;
-  const bend = Math.sin(swim) * len * 0.045;
+  // Travelling wave: the head stays nearly still, amplitude grows toward
+  // the tail, and the tail lags the body — a fish, not a waving flag.
+  const bend = Math.sin(swim) * len * (0.028 + exert * 0.038);
+  const headSteady = Math.sin(swim - 0.55) * len * 0.008;
   ctx.save();
-  ctx.translate(x, y);
+  ctx.translate(x, y + headSteady);
   ctx.scale(dir, 1);
   ctx.globalAlpha = alpha;
   if (sp.shape === 'junk') {
@@ -170,7 +175,7 @@ export function drawFish(ctx, sp, x, y, len, dir, swim, alpha = 1, seed = 1) {
   }
   const h = len * plan.depth;
   // Tail fin, wagging against the body bend.
-  const wag = Math.sin(swim - 0.9) * len * 0.16;
+  const wag = Math.sin(swim - 0.9) * len * (0.11 + exert * 0.13);
   ctx.fillStyle = sp.colors.fin;
   ctx.beginPath();
   ctx.moveTo(-len * 0.46, bend * 2.1);
@@ -204,11 +209,39 @@ export function drawFish(ctx, sp, x, y, len, dir, swim, alpha = 1, seed = 1) {
   ctx.fillStyle = grad;
   ctx.fill();
   paintPattern(ctx, sp, len, plan.depth, bend, seed);
-  // Pectoral fin, rowing.
+  // Volume: a dark back, a lit flank band and a soft belly glow, clipped to
+  // the body so the pattern sits inside the form instead of on a flat cutout.
+  ctx.save();
+  bodyPath(ctx, len, plan.depth, plan.nose, bend);
+  ctx.clip();
+  const shade = ctx.createLinearGradient(0, -h * 0.62, 0, h * 0.62);
+  shade.addColorStop(0, 'rgba(6,18,32,0.34)');
+  shade.addColorStop(0.34, 'rgba(6,18,32,0.05)');
+  shade.addColorStop(0.52, 'rgba(255,252,238,0.20)');
+  shade.addColorStop(0.72, 'rgba(255,252,238,0.04)');
+  shade.addColorStop(1, 'rgba(10,26,44,0.20)');
+  ctx.fillStyle = shade;
+  ctx.fillRect(-len * 0.55, -h * 0.7 + bend, len * 1.1, h * 1.4);
+  // A wet sheen sweeping along the flank as the body rolls through a stroke.
+  const sheenX = Math.sin(swim - 0.4) * len * 0.16;
+  const sheen = ctx.createLinearGradient(sheenX - len * 0.2, 0, sheenX + len * 0.2, 0);
+  sheen.addColorStop(0, 'rgba(255,255,255,0)');
+  sheen.addColorStop(0.5, `rgba(255,255,255,${0.10 + exert * 0.10})`);
+  sheen.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = sheen;
+  ctx.fillRect(-len * 0.55, -h * 0.7 + bend, len * 1.1, h * 1.4);
+  // Gill-plate shadow: depth where the head meets the body.
+  ctx.strokeStyle = 'rgba(8,20,34,0.30)';
+  ctx.lineWidth = len * 0.028;
+  ctx.beginPath();
+  ctx.arc(len * 0.31, bend * 0.6, h * 0.36, -0.95, 0.95);
+  ctx.stroke();
+  ctx.restore();
+  // Pectoral fin, rowing harder the harder the fish works.
   ctx.fillStyle = sp.colors.fin;
   ctx.save();
   ctx.translate(len * 0.16, h * 0.18 + bend);
-  ctx.rotate(0.7 + Math.sin(swim * 2) * 0.35);
+  ctx.rotate(0.7 + Math.sin(swim * 2) * (0.22 + exert * 0.3));
   ctx.beginPath();
   ctx.ellipse(len * 0.09, 0, len * 0.11, len * 0.045, 0, 0, Math.PI * 2);
   ctx.fill();
@@ -219,6 +252,9 @@ export function drawFish(ctx, sp, x, y, len, dir, swim, alpha = 1, seed = 1) {
   ctx.beginPath();
   ctx.arc(len * 0.3, bend * 0.6, h * 0.34, -0.9, 0.9);
   ctx.stroke();
+  // Eye with a dark socket ring, so it reads at fight distance.
+  ctx.fillStyle = 'rgba(8,18,30,0.45)';
+  ctx.beginPath(); ctx.arc(len * 0.36, -h * 0.14 + bend * 0.5, Math.max(2.2, len * 0.046), 0, Math.PI * 2); ctx.fill();
   ctx.fillStyle = '#0d1620';
   ctx.beginPath(); ctx.arc(len * 0.36, -h * 0.14 + bend * 0.5, Math.max(1.6, len * 0.032), 0, Math.PI * 2); ctx.fill();
   ctx.fillStyle = 'rgba(255,255,255,0.9)';

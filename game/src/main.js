@@ -6,7 +6,8 @@ import { SPOTS, BAITS, UPGRADES, SPECIES, speciesById, rollSpecies, rollWeightKg
 import { drawFish, drawFishShadow } from './fish.js';
 import {
   W, H, WATER_Y, paletteAt, drawSky, drawFarShore, drawWater, drawSurface,
-  drawRipple, drawPier, drawSpotDressing, drawMotes, drawBubbles, drawParticles, drawVignette,
+  drawRipple, drawPier, drawSpotDressing, drawMotes, drawBubbles, drawParticles,
+  drawVignette, drawLanternReflections,
 } from './render.js';
 import { ANGLER_X, DECK_Y, rodTip, drawAngler, drawLine, drawBobber } from './angler.js';
 import {
@@ -30,6 +31,18 @@ function rand() {
 }
 const rr = (lo, hi) => lo + rand() * (hi - lo);
 
+// A second, purely cosmetic random stream. Splashes, shake and sparkles
+// draw from here, never from the gameplay stream — so frame rate and
+// particle counts can no longer change which fish bites next.
+let fxSeed = 987654321;
+function fxRand() {
+  fxSeed |= 0; fxSeed = (fxSeed + 0x6D2B79F5) | 0;
+  let t = Math.imul(fxSeed ^ (fxSeed >>> 15), 1 | fxSeed);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+}
+const fxr = (lo, hi) => lo + fxRand() * (hi - lo);
+
 export const state = {
   phase: 'title', returnPhase: 'aim', frozen: false,
   time: 0, day: 1, timeOfDay: 0.06,
@@ -42,7 +55,8 @@ export const state = {
   biteTimer: 0, biteSpecies: null, approacher: null,
   fight: null, ambient: [], particles: [], ripples: [], bubbles: [],
   mouse: { x: 900, y: 300, down: false }, keys: {}, muted: false,
-  reelSpin: 0, shake: 0,
+  reelSpin: 0, shake: 0, bendVis: 0.06, bendVel: 0, landedAt: undefined,
+  questSwapTimer: 0, pendingDayEnd: false, hooksSeen: 0, splashTimer: 0,
 };
 Object.defineProperty(state, 'creelCap', { get() { return 6 + state.upgrades.creel * 4; } });
 Object.defineProperty(state, 'spot', { get() { return SPOTS[state.spotIndex]; } });
@@ -63,20 +77,91 @@ function nextQuest() {
 }
 nextQuest();
 
+// ---------- persistence ----------
+// One consistent snapshot, written whole: coins, gear, log book, quest and
+// day survive a refresh. Transient fight state is never saved — a reload
+// always lands back at a safe aim. Skipped for screenshot scenes and seeded
+// play-tests so those stay deterministic.
+const SAVE_KEY = 'lantern-tide-save-v1';
+const saveEnabled = !params.get('shot') && !params.get('seed');
+function saveGame() {
+  if (!saveEnabled) return;
+  try {
+    localStorage.setItem(SAVE_KEY, JSON.stringify({
+      v: 1, day: state.day, coins: state.coins,
+      spotIndex: state.spotIndex, baitIndex: state.baitIndex,
+      ownedBaits: state.ownedBaits, upgrades: state.upgrades,
+      log: state.log, totalCaught: state.totalCaught,
+      quest: state.quest, questIndex, muted: state.muted,
+    }));
+  } catch { /* private mode / quota: the game simply does not persist */ }
+}
+function loadGame() {
+  if (!saveEnabled) return;
+  try {
+    const raw = localStorage.getItem(SAVE_KEY);
+    if (!raw) return;
+    const s = JSON.parse(raw);
+    if (!s || s.v !== 1) return;
+    const clampInt = (v, lo, hi, fallback) =>
+      Number.isFinite(v) ? Math.min(hi, Math.max(lo, Math.round(v))) : fallback;
+    state.day = clampInt(s.day, 1, 9999, 1);
+    state.coins = clampInt(s.coins, 0, 999999, 40);
+    state.spotIndex = clampInt(s.spotIndex, 0, SPOTS.length - 1, 1);
+    state.baitIndex = clampInt(s.baitIndex, 0, BAITS.length - 1, 0);
+    if (Array.isArray(s.ownedBaits)) {
+      const owned = s.ownedBaits.filter((id) => BAITS.some((b) => b.id === id));
+      if (owned.length) state.ownedBaits = owned;
+    }
+    if (!state.ownedBaits.includes(state.bait.id)) state.baitIndex = 0;
+    if (s.upgrades && typeof s.upgrades === 'object') {
+      for (const up of UPGRADES) {
+        state.upgrades[up.id] = clampInt(s.upgrades[up.id], 0, up.max, 0);
+      }
+    }
+    if (s.log && typeof s.log === 'object') {
+      for (const [id, entry] of Object.entries(s.log)) {
+        if (!SPECIES.some((sp) => sp.id === id) || !entry) continue;
+        state.log[id] = {
+          count: clampInt(entry.count, 0, 99999, 0),
+          bestKg: Number.isFinite(entry.bestKg) ? Math.max(0, entry.bestKg) : 0,
+        };
+      }
+    }
+    state.totalCaught = clampInt(s.totalCaught, 0, 999999, 0);
+    if (s.quest && QUESTS.some((q) => q.kind === s.quest.kind)) {
+      state.quest = {
+        ...s.quest,
+        progress: clampInt(s.quest.progress, 0, 99999, 0),
+        done: !!s.quest.done,
+      };
+      questIndex = clampInt(s.questIndex, 0, 99999, questIndex);
+      if (state.quest.done) state.questSwapTimer = 1.2;
+    }
+    state.muted = !!s.muted;
+  } catch { /* a corrupt save must never white-screen the pier */ }
+}
+loadGame();
+
 function toast(text, seconds = 2.6) {
   state.toast = { text, until: state.time + seconds };
   statusEl.textContent = text;
 }
 
 function spawnAmbient() {
+  // Cosmetic stream: restocking the background must not reshuffle the
+  // gameplay sequence that decides the next bite.
   state.ambient = [];
   const pool = SPECIES.filter((s) => s.shape !== 'junk');
   for (let i = 0; i < 13; i++) {
-    const sp = pool[Math.floor(rand() * pool.length)];
+    const sp = pool[Math.floor(fxRand() * pool.length)];
+    const y = fxr(WATER_Y + 70, H - 90);
+    const depthT = (y - WATER_Y) / (H - WATER_Y);
     state.ambient.push({
-      sp, x: rr(420, 1240), y: rr(WATER_Y + 70, H - 90),
-      dir: rand() < 0.5 ? 1 : -1, speed: rr(9, 30),
-      len: rr(40, 84) * (0.7 + sp.rarity * 0.13), phase: rr(0, 9),
+      sp, x: fxr(420, 1240), y,
+      dir: fxRand() < 0.5 ? 1 : -1, speed: fxr(10, 30) * (1 - depthT * 0.35),
+      len: fxr(40, 84) * (0.7 + sp.rarity * 0.13) * (1.08 - depthT * 0.3),
+      phase: fxr(0, 9),
     });
   }
 }
@@ -84,17 +169,22 @@ spawnAmbient();
 
 function burst(x, y, n, color, speed = 130, shape = 'drop', gravity = 340) {
   for (let i = 0; i < n; i++) {
-    const a = rr(-Math.PI * 0.85, -Math.PI * 0.15);
-    const v = rr(speed * 0.35, speed);
+    const a = fxr(-Math.PI * 0.85, -Math.PI * 0.15);
+    const v = fxr(speed * 0.35, speed);
     state.particles.push({
       x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v,
-      r: rr(1.6, 3.6), color, shape, gravity,
-      life: rr(0.4, 0.9), maxLife: 0.9, rot: rr(0, 3),
+      r: fxr(1.6, 3.6), color, shape, gravity,
+      life: fxr(0.4, 0.9), maxLife: 0.9, rot: fxr(0, 3),
     });
+  }
+  // Hard cap: oldest spray dies first, the fight feedback stays.
+  if (state.particles.length > 220) {
+    state.particles.splice(0, state.particles.length - 220);
   }
 }
 function ripple(x, y, big = false) {
   state.ripples.push({ x, y, r: big ? 12 : 6, max: big ? 86 : 44, alpha: big ? 0.85 : 0.55 });
+  if (state.ripples.length > 28) state.ripples.splice(0, state.ripples.length - 28);
 }
 
 // ---------- flow ----------
@@ -104,10 +194,12 @@ function startDay() {
   state.dayEarned = 0;
   state.dayBest = null;
   state.timeOfDay = 0.04;
+  state.pendingDayEnd = false;
   state.phase = 'aim';
   state.bobber = null;
   state.fight = null;
   toast(`Day ${state.day} — the market wants fish by dark.`, 3.2);
+  saveGame();
 }
 
 function beginCharge() {
@@ -137,6 +229,7 @@ function bobberLands() {
   const b = state.bobber;
   b.flying = false;
   b.y = WATER_Y + 6;
+  b.settle = 0; // sinks a few px, then pops back up: it has weight
   state.phase = 'waiting';
   sfx.plop();
   burst(b.x, WATER_Y + 4, 16, '#dff4ff', 120);
@@ -156,19 +249,26 @@ function bobberLands() {
 
 function scheduleBite() {
   const attract = state.bait.attract * (1 + state.upgrades.lantern * 0.08);
-  state.waitTimer = rr(2.6, 6.4) / attract;
+  // Clamped both ways: good bait shortens the wait, never deletes it.
+  state.waitTimer = Math.min(7.5, Math.max(1.7, rr(2.6, 6.4) / attract));
   state.nibbleTimer = rr(0.9, 1.8);
   state.nibbleDip = 0;
 }
 
 function startBite() {
   state.phase = 'bite';
-  state.biteTimer = 1.1; // the hook window: generous, but not forever
+  // The hook window: generous, but not forever. A new angler's first two
+  // bites linger a touch longer while the tell is being learned; rare fish
+  // never secretly shorten it.
+  state.biteWindow = state.hooksSeen < 2 ? 1.3 : 1.1;
+  state.biteTimer = state.biteWindow;
+  state.hooksSeen++;
   sfx.bite();
   const b = state.bobber;
-  burst(b.x, WATER_Y + 2, 22, '#eaf8ff', 150);
+  burst(b.x, WATER_Y + 2, 26, '#eaf8ff', 165);
   ripple(b.x, WATER_Y + 10, true);
   ripple(b.x, WATER_Y + 10, true);
+  state.shake = Math.max(state.shake, 0.22);
 }
 
 function hookFish() {
@@ -197,7 +297,8 @@ function loseFish(reason) {
   state.fight = null;
   state.bobber = null;
   state.approacher = null;
-  state.phase = 'aim';
+  state.phase = state.pendingDayEnd ? 'dayend' : 'aim';
+  if (state.pendingDayEnd) { state.pendingDayEnd = false; saveGame(); }
   setLineTension(0, false);
   void sp;
 }
@@ -234,10 +335,12 @@ function landFish() {
   state.bobber = null;
   state.approacher = null;
   state.phase = 'landed';
+  state.landedAt = state.time;
   setLineTension(0, false);
   sfx.land();
   if (sp.rarity >= 4) sfx.rare();
   burst(ANGLER_X + 130, DECK_Y - 60, 30, sp.rarity >= 4 ? '#ffd97a' : '#bfeaff', 190, 'spark', 160);
+  saveGame();
 }
 
 function questProgress(kind, amount) {
@@ -250,7 +353,10 @@ function questProgress(kind, amount) {
     state.dayEarned += q.reward;
     sfx.quest();
     toast(`Market order done! +${q.reward}c`, 3.4);
-    setTimeout(() => { if (state.quest === q) nextQuest(); }, 3600);
+    // Swap on game time, not wall time: pausing, tabbing away or starting
+    // a new day can never let a stale callback rewrite the next order.
+    state.questSwapTimer = 3.6;
+    saveGame();
   }
 }
 
@@ -263,6 +369,7 @@ function sellAll() {
   sfx.coin();
   toast(`Sold for ${total} coins. The market approves.`, 3);
   questProgress('earn', total);
+  saveGame();
 }
 
 function buy(id) {
@@ -275,6 +382,7 @@ function buy(id) {
     state.baitIndex = BAITS.indexOf(bait);
     sfx.buy();
     toast(`${bait.name} ready — press Q to switch bait.`, 3);
+    saveGame();
     return;
   }
   const up = UPGRADES.find((u) => id === 'buy-' + u.id);
@@ -285,6 +393,7 @@ function buy(id) {
   state.upgrades[up.id]++;
   sfx.buy();
   toast(`${up.name} level ${state.upgrades[up.id]}!`, 2.6);
+  saveGame();
 }
 
 function openPanel(phase) {
@@ -305,18 +414,40 @@ function update(dt) {
   tickMusic(dt, state.timeOfDay, state.muted);
   updateParticles(dt);
   updateAmbient(dt);
-  if (state.frozen) return;
+  if (state.frozen) { state.bendVis = targetBend(); return; }
+  // Rod-tip spring: the blank chases its loaded bend with a little overshoot,
+  // so casts recoil and surges kick instead of teleporting between poses.
+  {
+    const omega = 2 * Math.PI * 3.4;
+    const zeta = 0.72;
+    const accel = omega * omega * (targetBend() - state.bendVis)
+      - 2 * zeta * omega * state.bendVel;
+    state.bendVel += accel * dt;
+    state.bendVis = Math.max(-0.08, Math.min(1.25, state.bendVis + state.bendVel * dt));
+  }
 
   const clockRuns = ['aim', 'charging', 'casting', 'waiting', 'bite', 'fighting'].includes(state.phase);
   if (clockRuns) {
     state.timeOfDay += dt / 360; // a six-minute fishing day
-    if (state.timeOfDay >= 1 && state.phase !== 'fighting') {
+    if (state.timeOfDay >= 1) {
       state.timeOfDay = 1;
-      state.phase = 'dayend';
-      state.bobber = null;
-      return;
+      // Nightfall never steals a cast already in the water: the day ends
+      // when the current rod is resolved, not mid-bite or mid-flight.
+      if (state.phase === 'aim' || state.phase === 'charging') {
+        state.phase = 'dayend';
+        state.bobber = null;
+        saveGame();
+        return;
+      }
+      state.pendingDayEnd = true;
     }
-    state.timeOfDay = Math.min(1, state.timeOfDay);
+  }
+  if (state.questSwapTimer > 0) {
+    state.questSwapTimer -= dt;
+    if (state.questSwapTimer <= 0 && state.quest?.done) {
+      nextQuest();
+      saveGame();
+    }
   }
 
   // Aim follows the mouse.
@@ -348,7 +479,7 @@ function update(dt) {
   if (state.phase === 'waiting') updateWaiting(dt);
   if (state.phase === 'bite') {
     state.biteTimer -= dt;
-    if (state.bobber && rand() < dt * 9) ripple(state.bobber.x, WATER_Y + 10, true);
+    if (state.bobber && fxRand() < dt * 9) ripple(state.bobber.x, WATER_Y + 10, true);
     if (state.biteTimer <= 0) loseFish('missed');
   }
   if (state.phase === 'fighting') updateFight(dt);
@@ -358,6 +489,7 @@ function update(dt) {
 function updateWaiting(dt) {
   const b = state.bobber;
   if (!b) return;
+  if (b.settle !== undefined) b.settle += dt;
   state.waitTimer -= dt;
   state.nibbleTimer -= dt;
   state.nibbleDip = Math.max(0, state.nibbleDip - dt * 3.2);
@@ -374,8 +506,8 @@ function updateWaiting(dt) {
     a.x += (targetX - a.x) * Math.min(1, dt * 0.55);
     a.y += ((WATER_Y + 92 + state.spot.depth * 90) - a.y) * Math.min(1, dt * 0.4);
     a.phase += dt * 6;
-    if (rand() < dt * 2.2) {
-      state.bubbles.push({ x: a.x + rr(-30, 30), y: a.y - 14, r: rr(1.6, 4), alpha: 0.55, vy: rr(16, 30) });
+    if (fxRand() < dt * 2.2 && state.bubbles.length < 40) {
+      state.bubbles.push({ x: a.x + fxr(-30, 30), y: a.y - 14, r: fxr(1.6, 4), alpha: 0.55, vy: fxr(16, 30) });
     }
   }
   if (state.waitTimer <= 0) startBite();
@@ -389,11 +521,18 @@ function updateFight(dt) {
   if (f.mode === 'calm' && f.modeTimer <= 0) {
     f.mode = 'warn'; f.modeTimer = 1.0; f.surgeWarn = 1.0;
   } else if (f.mode === 'warn' && f.modeTimer <= 0) {
-    f.mode = 'surge'; f.modeTimer = rr(1.1, 1.9); f.surgeWarn = 0; f.surging = true;
+    // Stamina is real now: a spent fish runs shorter and rests longer.
+    const spent = f.stamina < f.maxStamina * 0.3;
+    f.mode = 'surge'; f.modeTimer = rr(1.1, 1.9) * (spent ? 0.72 : 1);
+    f.surgeWarn = 0; f.surging = true;
     sfx.surge();
     state.shake = Math.min(1, state.shake + 0.5);
+    burst(fishScreenX(f), WATER_Y + 4, 12, '#eaf8ff', 150);
+    ripple(fishScreenX(f), WATER_Y + 12, true);
+    state.splashTimer = 0;
   } else if (f.mode === 'surge' && f.modeTimer <= 0) {
-    f.mode = 'tired'; f.modeTimer = rr(1.3, 2.0); f.surging = false;
+    const spent = f.stamina < f.maxStamina * 0.3;
+    f.mode = 'tired'; f.modeTimer = rr(1.3, 2.0) * (spent ? 1.5 : 1); f.surging = false;
   } else if (f.mode === 'tired' && f.modeTimer <= 0) {
     f.mode = 'calm';
     f.modeTimer = rr(1.8, 3.4) / (0.7 + f.species.fight * 0.45);
@@ -403,15 +542,16 @@ function updateFight(dt) {
   const rodBonus = 1 + state.upgrades.rod * 0.22;
   if (reeling) {
     state.reelSpin += dt * 17;
-    if (rand() < dt * 13) sfx.reelClick();
+    if (fxRand() < dt * 13) sfx.reelClick();
     const inSafe = f.tension >= 25 && f.tension <= 75;
     const tiredBonus = f.mode === 'tired' ? 1.85 : 1;
-    const rate = (0.030 + state.upgrades.rod * 0.006) * tiredBonus * (inSafe ? 1.3 : 0.82)
-      / (0.62 + f.species.fight * 0.5);
+    const spentBonus = f.stamina <= 0 ? 1.45 : 1; // a beaten fish comes quietly
+    const rate = (0.030 + state.upgrades.rod * 0.006) * tiredBonus * spentBonus
+      * (inSafe ? 1.3 : 0.82) / (0.62 + f.species.fight * 0.5);
     f.distance -= rate * dt * 3.1;
     const rise = (6.5 + f.species.fight * 4.2) * (f.surging ? 3.1 : 1) * (f.mode === 'tired' ? 0.45 : 1);
     f.tension += rise * dt / rodBonus;
-    f.stamina -= dt * (inSafe ? 0.16 : 0.08);
+    f.stamina = Math.max(0, f.stamina - dt * (inSafe ? 0.16 : 0.08));
   } else {
     f.tension -= 17 * dt;
     if (f.surging) f.distance += 0.016 * dt * (0.7 + f.species.fight * 0.5);
@@ -432,10 +572,19 @@ function updateFight(dt) {
     if (f.slackTimer > 2.6) { loseFish('slack'); return; }
   } else f.slackTimer = 0;
   setLineTension(f.tension, reeling);
-  // The fish itself: depth, jumps near the pier, spray on surges.
+  // The fish itself: depth, jumps near the pier, spray on surges. Spray is
+  // timed, not per-frame random, so it reads as one animal thrashing.
   const fishX = fishScreenX(f);
   f.fishY += ((WATER_Y + 92 + state.spot.depth * 120 - f.distance * 26) - f.fishY) * Math.min(1, dt * 1.6);
-  if (f.surging && rand() < dt * 16) burst(fishX, WATER_Y + 6, 3, '#dff4ff', 120);
+  state.splashTimer -= dt;
+  if (f.surging && state.splashTimer <= 0) {
+    state.splashTimer = 0.16;
+    burst(fishX + fxr(-36, 36), WATER_Y + 5, 5, '#dff4ff', 135);
+    ripple(fishX, WATER_Y + 12, false);
+  } else if (f.mode === 'warn' && state.splashTimer <= 0) {
+    state.splashTimer = 0.3;
+    ripple(fishX, WATER_Y + 12, false); // it gathers itself under the surface
+  }
   if (f.distance < 0.34 && rand() < dt * 1.5) f.jump = 1;
   f.jump = Math.max(0, f.jump - dt * 1.7);
   if (f.distance <= 0.045) landFish();
@@ -450,10 +599,11 @@ function updateAmbient(dt) {
     a.x += a.dir * a.speed * dt;
     a.phase += dt * 5.2;
     a.y += Math.sin(state.time * 0.8 + a.phase) * 3.2 * dt;
-    if (a.x > 1330) { a.x = 400; }
-    if (a.x < 380) { a.x = 1300; }
-    if (rand() < dt * 0.25) {
-      state.bubbles.push({ x: a.x + a.dir * a.len * 0.4, y: a.y - 8, r: rr(1.4, 3.4), alpha: 0.4, vy: rr(14, 26) });
+    // Wrap only once fully off-screen, tail included — no visible teleports.
+    if (a.x - a.len > 1300) { a.x = 400 - a.len; }
+    if (a.x + a.len < 380) { a.x = 1300 + a.len; }
+    if (fxRand() < dt * 0.25 && state.bubbles.length < 40) {
+      state.bubbles.push({ x: a.x + a.dir * a.len * 0.4, y: a.y - 8, r: fxr(1.4, 3.4), alpha: 0.4, vy: fxr(14, 26) });
     }
   }
 }
@@ -482,17 +632,23 @@ function updateParticles(dt) {
 
 // ---------- drawing ----------
 
+function targetBend() {
+  if (state.phase === 'charging') return 0.1 + state.power * 0.22;
+  if (state.phase === 'bite') return 0.42;
+  if (state.phase === 'fighting' && state.fight) {
+    return 0.18 + (state.fight.tension / 100) * 0.82;
+  }
+  if (state.phase === 'waiting') return 0.12 + state.nibbleDip * 0.16;
+  return 0.06;
+}
+
 function pose() {
-  let bend = 0.06;
-  if (state.phase === 'charging') bend = 0.1 + state.power * 0.22;
-  if (state.phase === 'bite') bend = 0.42;
-  if (state.phase === 'fighting' && state.fight) bend = 0.18 + (state.fight.tension / 100) * 0.82;
-  if (state.phase === 'waiting') bend = 0.12 + state.nibbleDip * 0.16;
   return {
-    aimAngle: state.aimAngle, bend,
+    aimAngle: state.aimAngle, bend: state.bendVis,
     castSwing: state.phase === 'casting' ? state.castSwing : -1,
     reelShake: state.phase === 'fighting' ? state.time : 0,
     reelSpin: state.reelSpin,
+    reelActive: state.phase === 'fighting' && (state.mouse.down || !!state.keys[' ']),
   };
 }
 
@@ -500,12 +656,15 @@ function draw() {
   const pal = paletteAt(state.timeOfDay);
   ctx.save();
   if (state.shake > 0.02) {
-    ctx.translate(rr(-1, 1) * state.shake * 4, rr(-1, 1) * state.shake * 3);
+    // Deterministic shake from the clock: drawing never rolls dice.
+    ctx.translate(Math.sin(state.time * 71) * state.shake * 4,
+      Math.cos(state.time * 83) * state.shake * 3);
   }
   drawSky(ctx, pal, state.timeOfDay, state.time);
   drawFarShore(ctx, pal, state.spot.id, state.time);
   drawWater(ctx, pal, state.spot, state.time);
   drawAmbientFish(pal);
+  drawLanternReflections(ctx, pal, state.spot.id, state.time, state.upgrades.lantern);
   drawSpotDressing(ctx, pal, state.spot.id, state.time);
   drawPier(ctx, pal, state.spot.id, state.time, state.upgrades.lantern);
   drawSurface(ctx, pal, state.time);
@@ -521,7 +680,9 @@ function draw() {
 
   if (state.phase !== 'title') drawHUD(ctx, state, pal);
   if (state.phase === 'charging') drawPowerMeter(ctx, state.power);
-  if (state.phase === 'fighting' && state.fight) drawTensionMeter(ctx, state.fight, state.time);
+  if (state.phase === 'fighting' && state.fight) {
+    drawTensionMeter(ctx, state.fight, state.time, state.upgrades.line);
+  }
   drawHint(ctx, hintText());
   if (state.phase === 'title') drawTitle(ctx, state, state.time);
   if (state.phase === 'landed') drawCatchCard(ctx, state, state.time);
@@ -569,13 +730,17 @@ function drawAmbientFish(pal) {
       ctx.fillText('➤➤', x + 108, y - 54);
       ctx.textAlign = 'left';
     }
+    // Exertion follows the fight phase, so body, spray and rod all tell
+    // the same story about how hard this fish is working right now.
+    const exert = f.surging ? 1 : f.mode === 'warn' ? 0.65
+      : f.mode === 'tired' ? 0.18 : 0.42;
     ctx.save();
     ctx.translate(x, y);
     ctx.rotate(f.jump > 0 ? -0.5 * Math.sin(Math.min(1, f.jump) * Math.PI) : Math.sin(f.fishPhase * 0.6) * 0.07);
     ctx.translate(-x, -y);
-    drawFish(ctx, f.species, x, y, 128 + f.species.rarity * 30 + f.kg * 9, dir, f.fishPhase, 1, f.seed);
+    drawFish(ctx, f.species, x, y, 128 + f.species.rarity * 30 + f.kg * 9, dir, f.fishPhase, 1, f.seed, exert);
     ctx.restore();
-    if (f.jump > 0.15 && rand() < 0.5) burst(x, WATER_Y + 4, 2, '#dff4ff', 110);
+    if (f.jump > 0.15 && fxRand() < 0.5) burst(x, WATER_Y + 4, 2, '#dff4ff', 110);
   }
 }
 
@@ -599,7 +764,7 @@ function drawBiteReflection(a) {
   };
   drawFish(ctx, flat, b.x, WATER_Y + 58, a.len * 1.25, a.x > b.x ? -1 : 1, a.phase, 0.92, 9);
   // HOOK! with the shrinking window ring.
-  const t = Math.max(0, state.biteTimer / 1.1);
+  const t = Math.max(0, state.biteTimer / (state.biteWindow || 1.1));
   ctx.strokeStyle = '#ffd94d';
   ctx.lineWidth = 5;
   ctx.beginPath();
@@ -667,7 +832,9 @@ function drawLineAndBobber(tip, pal) {
     drawBobber(ctx, dangle.x, dangle.y + 8, 0, state.bait.id === 'glow', state.time);
     return;
   }
-  const dip = state.phase === 'bite' ? 1 : state.nibbleDip;
+  const settleDip = b.settle !== undefined && b.settle < 0.24
+    ? Math.sin((b.settle / 0.24) * Math.PI) * 0.38 : 0;
+  const dip = state.phase === 'bite' ? 1 : Math.max(state.nibbleDip, settleDip);
   const bobY = b.flying ? b.y : WATER_Y + 6;
   drawLine(ctx, tip, { x: b.x, y: bobY - 8 }, b.flying ? 0.25 : 0.12, state.time);
   drawBobber(ctx, b.x, bobY, dip, state.bait.id === 'glow' || pal.dark > 0.6, state.time);
@@ -788,6 +955,17 @@ canvas.addEventListener('pointerdown', (e) => {
 window.addEventListener('pointerup', () => {
   state.mouse.down = false;
   releaseAction();
+});
+// Losing focus must never leave a phantom hand reeling (or charging) forever.
+function clearHeldInput() {
+  state.mouse.down = false;
+  state.keys = {};
+  releaseAction();
+}
+window.addEventListener('pointercancel', clearHeldInput);
+window.addEventListener('blur', clearHeldInput);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) clearHeldInput();
 });
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 

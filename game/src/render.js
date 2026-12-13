@@ -191,16 +191,31 @@ export function drawWater(ctx, pal, spot, time) {
   grad.addColorStop(1, pal.deep);
   ctx.fillStyle = grad;
   ctx.fillRect(0, WATER_Y, W, H - WATER_Y);
-  // Sun / moon glitter path on the surface band.
+  // Sun / moon glitter, layered by depth: far sparkles are short, fine and
+  // slow; near ones stretch longer and drift faster, so the surface reads
+  // as a plane receding to the far shore instead of a flat band.
   ctx.save();
-  ctx.beginPath(); ctx.rect(0, WATER_Y, W, 46); ctx.clip();
-  for (let i = 0; i < 90; i++) {
-    const y = WATER_Y + 3 + hash(i * 3) * 40;
-    const x = (hash(i * 11) * W + Math.sin(time * 1.3 + i) * 14 + W) % W;
-    const len = 14 + hash(i * 5) * 44 * (1 - (y - WATER_Y) / 60);
-    ctx.strokeStyle = `rgba(255,240,200,${0.10 + hash(i) * 0.16})`;
-    ctx.lineWidth = 1.6;
+  ctx.beginPath(); ctx.rect(0, WATER_Y, W, 64); ctx.clip();
+  for (let i = 0; i < 110; i++) {
+    const depthT = hash(i * 3); // 0 far .. 1 near
+    const y = WATER_Y + 3 + depthT * 56;
+    const drift = time * (3 + depthT * 15) * (i % 2 ? 1 : -0.6);
+    const x = ((hash(i * 11) * W + drift + Math.sin(time * 1.3 + i) * 10) % W + W) % W;
+    const len = 6 + depthT * 30 * (0.5 + hash(i * 5));
+    const twinkle = 0.55 + 0.45 * Math.sin(time * (1.6 + depthT * 2) + i * 2.3);
+    ctx.strokeStyle = `rgba(255,240,200,${(0.05 + depthT * 0.16) * twinkle})`;
+    ctx.lineWidth = 1 + depthT * 1.3;
     ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + len, y); ctx.stroke();
+  }
+  // Two broad, barely-there light bands break up the flat gradient.
+  for (let i = 0; i < 3; i++) {
+    const by = WATER_Y + 70 + i * 96 + Math.sin(time * 0.35 + i * 2.1) * 9;
+    const band = ctx.createLinearGradient(0, by - 26, 0, by + 26);
+    band.addColorStop(0, 'rgba(190,228,255,0)');
+    band.addColorStop(0.5, `rgba(190,228,255,${0.045 * (1 - pal.dark * 0.7)})`);
+    band.addColorStop(1, 'rgba(190,228,255,0)');
+    ctx.fillStyle = band;
+    ctx.fillRect(0, by - 26, W, 52);
   }
   ctx.restore();
   // Light rays slanting into the depths (day and dusk).
@@ -314,9 +329,20 @@ export function drawPier(ctx, pal, spotId, time, lanternLevel) {
     ctx.fillStyle = `rgba(255,190,96,${0.25 + pal.dark * 0.65})`;
     for (let i = 0; i < 3; i++) ctx.fillRect(30 + i * 104, deckY - 56, 60, 34);
   }
-  // Posts going down into the water.
+  // Posts going down into the water, each with a dark contact band and a
+  // slow breathing ring where wood meets surface.
   ctx.fillStyle = mix('#5a4230', '#1c2436', pal.dark);
   for (const x of [58, 168, 278, 368]) ctx.fillRect(x, deckY, 13, 150);
+  for (const [pi, x] of [58, 168, 278, 368].entries()) {
+    ctx.fillStyle = 'rgba(8,20,34,0.35)';
+    ctx.beginPath(); ctx.ellipse(x + 6, WATER_Y + 16, 17, 4.5, 0, 0, Math.PI * 2); ctx.fill();
+    const ringPhase = (time * 0.22 + pi * 0.27) % 1;
+    ctx.strokeStyle = `rgba(225,246,255,${0.20 * (1 - ringPhase)})`;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.ellipse(x + 6, WATER_Y + 16, 14 + ringPhase * 26, 3.6 + ringPhase * 6.5, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
   // Deck planks.
   for (let x = 0; x < 402; x += 34) {
     ctx.fillStyle = mix(x % 68 === 0 ? '#7d5c3d' : '#8a6845', '#232c42', pal.dark * 0.8);
@@ -394,6 +420,48 @@ export function drawLantern(ctx, x, y, r, lit, huePick = 0) {
   ctx.strokeStyle = '#c9402e';
   ctx.lineWidth = 2;
   ctx.beginPath(); ctx.moveTo(x, y + r + 3); ctx.lineTo(x, y + r + 13); ctx.stroke();
+}
+
+// Broken lantern reflections: each lantern throws a shimmering column of
+// short dashes onto the water below it. The dashes narrow, crowd and fade
+// with distance, and sway with the same breeze that moves the lantern —
+// so at dusk and night the pier light visibly lives on the surface.
+export function drawLanternReflections(ctx, pal, spotId, time, lanternLevel) {
+  const lit = 0.25 + pal.dark * 0.75;
+  if (lit < 0.38) return; // daylight: reflections wash out
+  const strings = spotId === 'pier' ? 2 : 1;
+  ctx.save();
+  ctx.beginPath(); ctx.rect(0, WATER_Y + 2, W, 150); ctx.clip();
+  ctx.globalCompositeOperation = 'lighter';
+  for (let s = 0; s < strings; s++) {
+    const x0 = -10, x1 = 470 + s * 190;
+    const count = 7 + s * 2;
+    for (let i = 1; i < count; i++) {
+      const t = i / count;
+      const lx = (1 - t) * (1 - t) * x0 + 2 * (1 - t) * t * ((x0 + x1) / 2) + t * t * x1;
+      const sway = Math.sin(time * 1.6 + i * 1.3 + s * 4) * 3;
+      const cx = lx + sway + 42; // light spills a little toward open water
+      const warm = i % 3 === 1 ? '255,176,84' : '255,150,76';
+      const segs = 11;
+      for (let k = 0; k < segs; k++) {
+        const d = k / segs; // 0 at surface .. 1 deep in the column
+        const y = WATER_Y + 6 + d * d * 132 + hash(i * 31 + k * 7 + s) * 5;
+        const wob = Math.sin(time * (1.9 + d) + i * 2.1 + k * 1.35) * (2 + d * 5);
+        const half = (15 - d * 8) * (0.55 + hash(i * 17 + k * 3) * 0.7)
+          * (0.8 + lanternLevel * 0.12);
+        const flicker = 0.6 + 0.4 * Math.sin(time * 3.1 + i * 3.7 + k * 2.2);
+        const alpha = lit * 0.44 * (1 - d) * (1 - d) * flicker;
+        if (alpha < 0.012) continue;
+        ctx.strokeStyle = `rgba(${warm},${alpha})`;
+        ctx.lineWidth = 1.6 + d * 1.6;
+        ctx.beginPath();
+        ctx.moveTo(cx + wob - half, y);
+        ctx.lineTo(cx + wob + half, y);
+        ctx.stroke();
+      }
+    }
+  }
+  ctx.restore();
 }
 
 // Reeds at the shallows, buoys in the channel: the spot reads at a glance.

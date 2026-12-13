@@ -33,7 +33,11 @@ export function drawAngler(ctx, pose, pal, time) {
   const x = ANGLER_X;
   const feet = DECK_Y;
   const breathe = Math.sin(time * 1.7) * 1.4;
-  const lean = pose.bend * 10 + (pose.castSwing >= 0 ? Math.sin(pose.castSwing * Math.PI) * -6 : 0);
+  // The body tells the story: braced back against the pull while reeling,
+  // deeper still at high tension, lunging forward through the cast.
+  const reelLean = pose.reelActive ? -7 - pose.bend * 7 : 0;
+  const lean = pose.bend * 10 + reelLean
+    + (pose.castSwing >= 0 ? Math.sin(pose.castSwing * Math.PI) * -6 : 0);
   const hip = { x: x + lean * 0.4, y: feet - 58 };
   const shoulder = { x: x + 14 + lean, y: feet - 96 + breathe * 0.4 };
   const head = { x: shoulder.x + 3, y: shoulder.y - 24 };
@@ -64,6 +68,15 @@ export function drawAngler(ctx, pose, pal, time) {
   ctx.lineTo(hip.x - 20, hip.y + 16);
   ctx.quadraticCurveTo(shoulder.x - 22, shoulder.y + 26, shoulder.x - 17, shoulder.y - 4);
   ctx.closePath(); ctx.fill();
+  // Warm lantern rim along the coat's lit edge as dark falls.
+  if (pal && pal.dark > 0.18) {
+    ctx.strokeStyle = `rgba(255,190,96,${0.14 + pal.dark * 0.30})`;
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.moveTo(shoulder.x + 18, shoulder.y - 2);
+    ctx.quadraticCurveTo(shoulder.x + 21, shoulder.y + 24, hip.x + 14, hip.y + 16);
+    ctx.stroke();
+  }
   ctx.fillStyle = '#e8a13d';
   ctx.fillRect(hip.x - 19, hip.y - 6, 42, 8);
   ctx.fillStyle = '#c97e24';
@@ -115,7 +128,6 @@ export function drawAngler(ctx, pose, pal, time) {
   ctx.beginPath(); ctx.arc(grip2.x, grip2.y, 6, 0, Math.PI * 2); ctx.fill();
 
   drawRod(ctx, shoulder, tip, angle, pose);
-  void pal;
   return { tip, grip };
 }
 

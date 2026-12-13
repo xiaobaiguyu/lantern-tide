@@ -235,40 +235,49 @@ export function drawPowerMeter(ctx, power) {
   ctx.textAlign = 'left';
 }
 
-// The fight meter: chunky, low on screen, safe band 25-75 marked, surge flashing.
-export function drawTensionMeter(ctx, fight, time) {
+// The fight meter: chunky, low on screen, safe band 25-75 marked, surge
+// flashing. The scale is the real snap line (100 + 4 per silk-line level),
+// so an upgraded line visibly buys headroom instead of lying about it.
+export function drawTensionMeter(ctx, fight, time, lineLevel = 0) {
+  const snapLine = 100 + lineLevel * 4;
   const w = 640, h = 34, x = (W - w) / 2, y = H - 108;
   ctx.fillStyle = '#eaf2fa';
   ctx.font = `700 16px ${FONT}`;
   ctx.textAlign = 'center';
+  const slackDanger = fight.tension < 7 && fight.mode !== 'tired';
   const label = fight.surgeWarn > 0 ? '⚠ IT IS ABOUT TO RUN — LET GO!'
-    : fight.surging ? 'IT RUNS! EASE OFF!' : 'LINE TENSION — hold to reel, release on the run';
-  ctx.fillStyle = (fight.surgeWarn > 0 && Math.sin(time * 14) > 0) || fight.surging ? '#ff9a7a' : '#eaf2fa';
+    : fight.surging ? 'IT RUNS! EASE OFF!'
+    : fight.tension > snapLine ? '⚠ LINE SINGING — RELEASE NOW!'
+    : slackDanger ? 'TOO SLACK — REEL, OR IT SHAKES FREE!'
+    : 'LINE TENSION — hold to reel, release on the run';
+  ctx.fillStyle = (fight.surgeWarn > 0 && Math.sin(time * 14) > 0) || fight.surging
+    || fight.tension > snapLine || (slackDanger && Math.sin(time * 10) > 0)
+    ? '#ff9a7a' : '#eaf2fa';
   ctx.fillText(label, W / 2, y - 30);
   ctx.textAlign = 'left';
   roundRect(ctx, x - 4, y - 4, w + 8, h + 8, 14);
   ctx.fillStyle = 'rgba(8,16,30,0.78)';
   ctx.fill();
-  // Zones: slack (fish recovers), safe band, danger.
+  // Zones: slack (fish recovers), safe band, danger, snap headroom.
   const zone = (from, to, color) => {
     ctx.fillStyle = color;
-    ctx.fillRect(x + (from / 100) * w, y, ((to - from) / 100) * w, h);
+    ctx.fillRect(x + (from / snapLine) * w, y, ((to - from) / snapLine) * w, h);
   };
   zone(0, 25, 'rgba(90,140,190,0.55)');
   zone(25, 75, 'rgba(80,200,130,0.55)');
   zone(75, 92, 'rgba(240,180,60,0.6)');
-  zone(92, 100, 'rgba(232,72,45,0.75)');
+  zone(92, snapLine, 'rgba(232,72,45,0.75)');
   ctx.strokeStyle = 'rgba(255,255,255,0.35)';
   ctx.lineWidth = 1;
   for (const v of [25, 75, 92]) {
     ctx.beginPath();
-    ctx.moveTo(x + (v / 100) * w, y);
-    ctx.lineTo(x + (v / 100) * w, y + h);
+    ctx.moveTo(x + (v / snapLine) * w, y);
+    ctx.lineTo(x + (v / snapLine) * w, y + h);
     ctx.stroke();
   }
-  // Needle.
-  const nx = x + (Math.min(100, fight.tension) / 100) * w;
-  ctx.fillStyle = '#ffffff';
+  // Needle, clamped to the true scale; past the snap line it pulses red.
+  const nx = x + (Math.min(snapLine, fight.tension) / snapLine) * w;
+  ctx.fillStyle = fight.tension > snapLine && Math.sin(time * 18) > 0 ? '#ff5a3d' : '#ffffff';
   ctx.beginPath();
   ctx.moveTo(nx, y - 9); ctx.lineTo(nx - 8, y - 20); ctx.lineTo(nx + 8, y - 20);
   ctx.closePath(); ctx.fill();
@@ -332,6 +341,12 @@ export function drawCatchCard(ctx, state, time) {
   if (!c) return;
   const sp = c.species;
   const w = 760, h = 392, x = (W - w) / 2, y = 118;
+  // Entrance: the card rises and settles like the fish was just lifted in.
+  const age = state.landedAt === undefined ? 1 : Math.min(1, (time - state.landedAt) / 0.32);
+  const ease = 1 - Math.pow(1 - age, 3);
+  ctx.save();
+  ctx.globalAlpha = ease;
+  ctx.translate(0, (1 - ease) * 26);
   panel(ctx, x, y, w, h, 0.94);
   // The fish, large, swimming in its card.
   const swim = time * 5;
@@ -373,6 +388,7 @@ export function drawCatchCard(ctx, state, time) {
   ctx.fillStyle = 'rgba(255,217,122,0.95)';
   ctx.font = `700 18px ${FONT}`;
   ctx.fillText('Click / SPACE — cast again', tx, y + h - 28);
+  ctx.restore();
 }
 
 function badge(ctx, x, y, text, color) {

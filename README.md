@@ -29,6 +29,8 @@ then sell the catch at the night market and buy better gear for tomorrow.
   to the ★★★★★ Moon Koi that only rises at night.
 - Spots **1·2·3**, bait **Q**, reel in **X**, music **M**, market orders
   pay bonuses. A fishing day lasts about six minutes; then the next dawn.
+  Coins, gear, the log book and the current order persist between visits
+  (localStorage), so tomorrow really is tomorrow.
 
 Every sound is synthesised with WebAudio — water, plops, the bite bell, a
 line that literally sings higher as tension climbs, and a plucked pentatonic
