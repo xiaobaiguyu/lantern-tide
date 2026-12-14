@@ -2,6 +2,15 @@
 // mountains and a pagoda silhouette, lantern strings over the pier, reeds and
 // buoys per spot, and water you can see into — light rays, caustic shimmer,
 // bubbles and a surface that ripples where things touch it.
+//
+// Frame budget: the still parts of the painting (sky gradient, far shore,
+// water body, riverbed, pier furniture) are pre-rendered into offscreen
+// layers keyed by a quantised time-of-day bucket and blitted; only the
+// living parts (stars, clouds, glitter, weed, lantern sway…) are drawn
+// per frame. Glows are sprites, lanterns are sprites, and the hundreds of
+// tiny strokes (glitter, reflections) are batched by style bucket.
+
+import { bucket, cachedGradient, drawGlow, drawLayer, makeCanvas } from './perf.js';
 
 export const W = 1280;
 export const H = 720;
@@ -27,17 +36,27 @@ const SKY_KEYS = [
   { t: 1.00, top: '#0b142e', mid: '#1c2c50', low: '#31456e', water: '#122a44', deep: '#060f1e', sun: '#f4f0dc', dark: 0.85 },
 ];
 
+// The palette is a pure function of time-of-day, which crawls (a six-minute
+// day), so it is computed on a 1/256 grid and cached: one palette object
+// per bucket, shared by the backdrop layer key and every per-frame draw.
+const paletteCache = new Map();
 export function paletteAt(timeOfDay) {
+  const key = bucket(timeOfDay);
+  let pal = paletteCache.get(key);
+  if (pal) return pal;
+  const tod = key / 256;
   let a = SKY_KEYS[0], b = SKY_KEYS[SKY_KEYS.length - 1];
   for (let i = 0; i < SKY_KEYS.length - 1; i++) {
-    if (timeOfDay >= SKY_KEYS[i].t && timeOfDay <= SKY_KEYS[i + 1].t) {
+    if (tod >= SKY_KEYS[i].t && tod <= SKY_KEYS[i + 1].t) {
       a = SKY_KEYS[i]; b = SKY_KEYS[i + 1]; break;
     }
   }
   const span = Math.max(0.0001, b.t - a.t);
-  const t = Math.min(1, Math.max(0, (timeOfDay - a.t) / span));
-  const pal = { dark: a.dark + (b.dark - a.dark) * t };
+  const t = Math.min(1, Math.max(0, (tod - a.t) / span));
+  pal = { dark: a.dark + (b.dark - a.dark) * t, bucket: key };
   for (const k of ['top', 'mid', 'low', 'water', 'deep', 'sun']) pal[k] = mix(a[k], b[k], t);
+  if (paletteCache.size > 300) paletteCache.clear();
+  paletteCache.set(key, pal);
   return pal;
 }
 
@@ -46,21 +65,37 @@ function hash(n) {
   return x - Math.floor(x);
 }
 
-export function drawSky(ctx, pal, timeOfDay, time) {
+// The still sky: one gradient, painted into the backdrop layer.
+function paintSkyBase(ctx, pal) {
   const grad = ctx.createLinearGradient(0, 0, 0, WATER_Y);
   grad.addColorStop(0, pal.top);
   grad.addColorStop(0.55, pal.mid);
   grad.addColorStop(1, pal.low);
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, W, WATER_Y + 2);
-  // Stars fade in with the dark.
+}
+
+// The living sky, drawn per frame over the backdrop: twinkling stars,
+// the sun/moon on its arc, drifting clouds, birds.
+export function drawSkyLife(ctx, pal, timeOfDay, time) {
+  // Stars fade in with the dark, batched by quantised twinkle alpha.
   if (pal.dark > 0.15) {
+    const batches = new Map();
     for (let i = 0; i < 110; i++) {
       const x = hash(i * 3) * W;
       const y = hash(i * 7) * WATER_Y * 0.72;
       const tw = 0.5 + 0.5 * Math.sin(time * 2 + i * 1.7);
-      ctx.fillStyle = `rgba(255,250,230,${(pal.dark - 0.1) * tw})`;
-      ctx.fillRect(x, y, i % 9 === 0 ? 2.4 : 1.4, i % 9 === 0 ? 2.4 : 1.4);
+      const alpha = Math.round((pal.dark - 0.1) * tw * 12) / 12;
+      if (alpha <= 0.02) continue;
+      let rects = batches.get(alpha);
+      if (!rects) { rects = []; batches.set(alpha, rects); }
+      rects.push([x, y, i % 9 === 0 ? 2.4 : 1.4]);
+    }
+    for (const [alpha, rects] of batches) {
+      ctx.fillStyle = `rgba(255,250,230,${alpha})`;
+      ctx.beginPath();
+      for (const [x, y, s] of rects) ctx.rect(x, y, s, s);
+      ctx.fill();
     }
   }
   // Sun arcs across; after dusk the moon takes the same road.
@@ -68,11 +103,8 @@ export function drawSky(ctx, pal, timeOfDay, time) {
   const arc = isNight ? (timeOfDay - 0.82) / 0.18 : timeOfDay / 0.82;
   const sx = 140 + arc * (W - 280);
   const sy = WATER_Y - 46 - Math.sin(Math.min(1, arc) * Math.PI) * 196;
-  const glow = ctx.createRadialGradient(sx, sy, 0, sx, sy, isNight ? 90 : 150);
-  glow.addColorStop(0, isNight ? 'rgba(244,240,220,0.5)' : 'rgba(255,220,150,0.65)');
-  glow.addColorStop(1, 'rgba(255,220,150,0)');
-  ctx.fillStyle = glow;
-  ctx.beginPath(); ctx.arc(sx, sy, isNight ? 90 : 150, 0, Math.PI * 2); ctx.fill();
+  drawGlow(ctx, sx, sy, isNight ? 90 : 150,
+    isNight ? '244,240,220' : '255,220,150', isNight ? 0.5 : 0.65);
   ctx.fillStyle = pal.sun;
   ctx.beginPath(); ctx.arc(sx, sy, isNight ? 27 : 34, 0, Math.PI * 2); ctx.fill();
   if (isNight) {
@@ -123,15 +155,18 @@ function mountainLayer(ctx, baseY, amp, color, seed, time) {
   void time;
 }
 
-export function drawFarShore(ctx, pal, spotId, time, sceneId = 'asia') {
+// The still far shore (hills, landmark masonry, tree line), painted into
+// the backdrop layer. Twinkles, beacons, flames and the far boat are the
+// living part, drawn per frame by drawFarShoreLife.
+function paintFarShore(ctx, pal, sceneId = 'asia') {
   // Each horizon keeps its own hills: gold dunes, grey roofs, harbor haze.
   const hillFar = { asia: '#5a7a96', europe: '#6a7a96', americas: '#4a6a8a', africa: '#c8a86a' }[sceneId] || '#5a7a96';
   const hillNear = { asia: '#3d6178', europe: '#46586e', americas: '#2e4e6e', africa: '#a8824e' }[sceneId] || '#3d6178';
   mountainLayer(ctx, WATER_Y - 58, sceneId === 'africa' ? 52 : 118,
-    mix(hillFar, '#141f38', pal.dark), 2.1, time);
+    mix(hillFar, '#141f38', pal.dark), 2.1, 0);
   mountainLayer(ctx, WATER_Y - 26, sceneId === 'africa' ? 30 : 74,
-    mix(hillNear, '#0e1830', pal.dark), 5.7, time);
-  drawLandmark(ctx, pal, sceneId, time);
+    mix(hillNear, '#0e1830', pal.dark), 5.7, 0);
+  drawLandmark(ctx, pal, sceneId);
   // Tree line along the shore (acacias in Africa: flat crowns on thin trunks).
   ctx.fillStyle = mix(sceneId === 'africa' ? '#6a6e3a' : '#2e5a4c', '#0c1c22', pal.dark);
   for (let x = 330; x < W; x += 26) {
@@ -149,11 +184,36 @@ export function drawFarShore(ctx, pal, spotId, time, sceneId = 'asia') {
       ctx.closePath(); ctx.fill();
     }
   }
-  if (spotId === 'channel') drawFarBoat(ctx, pal, time);
+}
+
+// The living far shore: tower sparkle + beacon, statue torch, far boat.
+export function drawFarShoreLife(ctx, pal, spotId, time, sceneId = 'asia') {
+  if (sceneId === 'europe' && pal.dark > 0.2) {
+    const px = 1058, base = WATER_Y, top = WATER_Y - 212;
+    ctx.fillStyle = `rgba(255,196,96,${0.35 + pal.dark * 0.6})`;
+    ctx.beginPath();
+    for (let i = 0; i < 26; i++) {
+      const tw = 0.5 + 0.5 * Math.sin(time * 3 + i * 2.3);
+      if (tw > 0.55) ctx.rect(px - 44 + hash(i * 7) * 88,
+        base - 190 + hash(i * 11) * 180, 2.6, 2.6);
+    }
+    ctx.fill();
+    drawGlow(ctx, px, top, 42, '255,220,150', 0.85);
+  } else if (sceneId === 'americas') {
+    drawGlow(ctx, 1058 + 38, WATER_Y - 176, 46, '255,214,120', 0.95);
+  }
+  if (spotId === 'channel') {
+    // Clipped at the waterline, exactly where the old paint order
+    // (boat first, opaque water over its hull) used to cut it.
+    ctx.save();
+    ctx.beginPath(); ctx.rect(0, 0, W, WATER_Y + 1); ctx.clip();
+    drawFarBoat(ctx, pal, time);
+    ctx.restore();
+  }
 }
 
 // Original landmark silhouettes, one per world scene, lit as dark falls.
-function drawLandmark(ctx, pal, sceneId, time) {
+function drawLandmark(ctx, pal, sceneId) {
   const ink = mix('#2c4a5e', '#0a1226', pal.dark);
   const lit = `rgba(255,196,96,${0.35 + pal.dark * 0.6})`;
   ctx.fillStyle = ink;
@@ -175,19 +235,7 @@ function drawLandmark(ctx, pal, sceneId, time) {
     ctx.fillRect(px - 30, base - 108, 60, 7);
     ctx.fillRect(px - 17, top + 30, 34, 7);
     ctx.fillRect(px - 2, top, 4, 34);
-    if (pal.dark > 0.2) {
-      ctx.fillStyle = lit;
-      for (let i = 0; i < 26; i++) {
-        const tw = 0.5 + 0.5 * Math.sin(time * 3 + i * 2.3);
-        if (tw > 0.55) ctx.fillRect(px - 44 + hash(i * 7) * 88,
-          base - 190 + hash(i * 11) * 180, 2.6, 2.6);
-      }
-      const beacon = ctx.createRadialGradient(px, top, 0, px, top, 42);
-      beacon.addColorStop(0, 'rgba(255,220,150,0.85)');
-      beacon.addColorStop(1, 'rgba(255,220,150,0)');
-      ctx.fillStyle = beacon;
-      ctx.beginPath(); ctx.arc(px, top, 42, 0, Math.PI * 2); ctx.fill();
-    }
+    // Sparkle + beacon are animated: drawFarShoreLife paints them.
     // Arched bridge to the left.
     ctx.strokeStyle = ink; ctx.lineWidth = 6;
     ctx.beginPath(); ctx.moveTo(560, WATER_Y - 16);
@@ -238,11 +286,7 @@ function drawLandmark(ctx, pal, sceneId, time) {
     ctx.lineTo(px + 34, base - 168); ctx.stroke();
     ctx.beginPath(); ctx.moveTo(px - 7, base - 126);
     ctx.lineTo(px - 26, base - 108); ctx.stroke();
-    const flame = ctx.createRadialGradient(px + 38, base - 176, 0, px + 38, base - 176, 46);
-    flame.addColorStop(0, 'rgba(255,214,120,0.95)');
-    flame.addColorStop(1, 'rgba(255,160,60,0)');
-    ctx.fillStyle = flame;
-    ctx.beginPath(); ctx.arc(px + 38, base - 176, 46, 0, Math.PI * 2); ctx.fill();
+    // Torch flame glow is animated: drawFarShoreLife paints it.
   } else if (sceneId === 'africa') {
     // Two pyramids and a sphinx-ish guardian, gold against the dusk.
     const sand = mix('#b08a4e', '#2a1e10', pal.dark);
@@ -325,69 +369,19 @@ function drawFarBoat(ctx, pal, time) {
   ctx.closePath();
   ctx.fillStyle = mix('#e8e0cc', '#5a6480', pal.dark);
   ctx.fill();
-  if (pal.dark > 0.25) {
-    const glow = ctx.createRadialGradient(bx - 34, by - 12, 0, bx - 34, by - 12, 34);
-    glow.addColorStop(0, 'rgba(255,190,90,0.8)');
-    glow.addColorStop(1, 'rgba(255,190,90,0)');
-    ctx.fillStyle = glow;
-    ctx.beginPath(); ctx.arc(bx - 34, by - 12, 34, 0, Math.PI * 2); ctx.fill();
-  }
+  if (pal.dark > 0.25) drawGlow(ctx, bx - 34, by - 12, 34, '255,190,90', 0.8);
 }
 
-export function drawWater(ctx, pal, spot, time) {
+// The still water: body gradient, sand shelf and rocks, painted into the
+// backdrop layer. Glitter, light bands, rays and swaying weed are alive.
+function paintWaterBase(ctx, pal, spot) {
   const grad = ctx.createLinearGradient(0, WATER_Y, 0, H);
   grad.addColorStop(0, pal.water);
   grad.addColorStop(0.35, mix(pal.water, pal.deep, 0.55));
   grad.addColorStop(1, pal.deep);
   ctx.fillStyle = grad;
   ctx.fillRect(0, WATER_Y, W, H - WATER_Y);
-  // Sun / moon glitter, layered by depth: far sparkles are short, fine and
-  // slow; near ones stretch longer and drift faster, so the surface reads
-  // as a plane receding to the far shore instead of a flat band.
-  ctx.save();
-  ctx.beginPath(); ctx.rect(0, WATER_Y, W, 64); ctx.clip();
-  for (let i = 0; i < 110; i++) {
-    const depthT = hash(i * 3); // 0 far .. 1 near
-    const y = WATER_Y + 3 + depthT * 56;
-    const drift = time * (3 + depthT * 15) * (i % 2 ? 1 : -0.6);
-    const x = ((hash(i * 11) * W + drift + Math.sin(time * 1.3 + i) * 10) % W + W) % W;
-    const len = 6 + depthT * 30 * (0.5 + hash(i * 5));
-    const twinkle = 0.55 + 0.45 * Math.sin(time * (1.6 + depthT * 2) + i * 2.3);
-    ctx.strokeStyle = `rgba(255,240,200,${(0.05 + depthT * 0.16) * twinkle})`;
-    ctx.lineWidth = 1 + depthT * 1.3;
-    ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + len, y); ctx.stroke();
-  }
-  // Two broad, barely-there light bands break up the flat gradient.
-  for (let i = 0; i < 3; i++) {
-    const by = WATER_Y + 70 + i * 96 + Math.sin(time * 0.35 + i * 2.1) * 9;
-    const band = ctx.createLinearGradient(0, by - 26, 0, by + 26);
-    band.addColorStop(0, 'rgba(190,228,255,0)');
-    band.addColorStop(0.5, `rgba(190,228,255,${0.045 * (1 - pal.dark * 0.7)})`);
-    band.addColorStop(1, 'rgba(190,228,255,0)');
-    ctx.fillStyle = band;
-    ctx.fillRect(0, by - 26, W, 52);
-  }
-  ctx.restore();
-  // Light rays slanting into the depths (day and dusk).
-  if (pal.dark < 0.65) {
-    ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
-    for (let i = 0; i < 6; i++) {
-      const x = 420 + i * 150 + Math.sin(time * 0.23 + i * 1.9) * 26;
-      const ray = ctx.createLinearGradient(x, WATER_Y, x + 130, H);
-      ray.addColorStop(0, `rgba(190,230,255,${0.10 * (1 - pal.dark)})`);
-      ray.addColorStop(1, 'rgba(190,230,255,0)');
-      ctx.fillStyle = ray;
-      ctx.beginPath();
-      ctx.moveTo(x, WATER_Y);
-      ctx.lineTo(x + 56, WATER_Y);
-      ctx.lineTo(x + 196, H);
-      ctx.lineTo(x + 110, H);
-      ctx.closePath(); ctx.fill();
-    }
-    ctx.restore();
-  }
-  // The bed: sand shelf, rocks, weed — shallower at the reeds, abyss at the channel.
+  // The bed: sand shelf and rocks — shallower at the reeds, abyss at the channel.
   const bedY = WATER_Y + 120 + spot.depth * 250;
   ctx.fillStyle = mix('#8a7a52', '#1a2436', pal.dark);
   ctx.beginPath();
@@ -399,31 +393,131 @@ export function drawWater(ctx, pal, spot, time) {
   ctx.lineTo(W, H);
   ctx.closePath(); ctx.fill();
   ctx.fillStyle = mix('#5d6a72', '#141e2c', pal.dark);
+  ctx.beginPath();
   for (let i = 0; i < 9; i++) {
     const x = 380 + hash(i * 23 + spot.depth * 40) * 860;
     const y = bedY + 26 + hash(i * 29) * 60;
     const r = 16 + hash(i * 31) * 34;
-    ctx.beginPath(); ctx.ellipse(x, y, r, r * 0.55, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.moveTo(x + r, y);
+    ctx.ellipse(x, y, r, r * 0.55, 0, 0, Math.PI * 2);
   }
-  drawWeed(ctx, pal, spot, time, bedY);
+  ctx.fill();
+}
+
+// The still painting as three blits, split so the living sky (sun, stars,
+// clouds) can pass *behind* the far shore exactly as it used to:
+//   sky gradient -> [sky life] -> far shore strip -> water body.
+// Each layer repaints only when the time-of-day bucket, scene or spot
+// changes, and each is only as tall as the painting it holds.
+export function drawSkyBase(ctx, pal) {
+  drawLayer(ctx, 'sky', `${pal.bucket}`, W, WATER_Y + 2, (g) => {
+    paintSkyBase(g, pal);
+  });
+}
+
+export function drawShoreAndWater(ctx, pal, spot, sceneId) {
+  const shoreTop = 100; // above the tallest landmark (tower top ~110)
+  drawLayer(ctx, 'shore', `${pal.bucket}|${sceneId}`, W, WATER_Y + 2 - shoreTop, (g) => {
+    g.translate(0, -shoreTop);
+    paintFarShore(g, pal, sceneId);
+  }, 0, shoreTop);
+  drawLayer(ctx, 'waterbase', `${pal.bucket}|${spot.id}`, W, H - WATER_Y, (g) => {
+    g.translate(0, -WATER_Y);
+    paintWaterBase(g, pal, spot);
+  }, 0, WATER_Y);
+}
+
+export function drawWaterLife(ctx, pal, spot, time) {
+  // Sun / moon glitter, layered by depth: far sparkles are short, fine and
+  // slow; near ones stretch longer and drift faster, so the surface reads
+  // as a plane receding to the far shore instead of a flat band.
+  ctx.save();
+  ctx.beginPath(); ctx.rect(0, WATER_Y, W, 64); ctx.clip();
+  // Batched by quantised alpha + line width: ~110 sparkles, a handful of strokes.
+  const glitter = new Map();
+  for (let i = 0; i < 110; i++) {
+    const depthT = hash(i * 3); // 0 far .. 1 near
+    const y = WATER_Y + 3 + depthT * 56;
+    const drift = time * (3 + depthT * 15) * (i % 2 ? 1 : -0.6);
+    const x = ((hash(i * 11) * W + drift + Math.sin(time * 1.3 + i) * 10) % W + W) % W;
+    const len = 6 + depthT * 30 * (0.5 + hash(i * 5));
+    const twinkle = 0.55 + 0.45 * Math.sin(time * (1.6 + depthT * 2) + i * 2.3);
+    const alpha = Math.round((0.05 + depthT * 0.16) * twinkle * 40) / 40;
+    const width = Math.round((1 + depthT * 1.3) * 2) / 2;
+    const key = `${alpha}|${width}`;
+    let segs = glitter.get(key);
+    if (!segs) { segs = []; glitter.set(key, segs); }
+    segs.push(x, y, x + len);
+  }
+  for (const [key, segs] of glitter) {
+    const [alpha, width] = key.split('|');
+    ctx.strokeStyle = `rgba(255,240,200,${alpha})`;
+    ctx.lineWidth = Number(width);
+    ctx.beginPath();
+    for (let i = 0; i < segs.length; i += 3) {
+      ctx.moveTo(segs[i], segs[i + 1]);
+      ctx.lineTo(segs[i + 2], segs[i + 1]);
+    }
+    ctx.stroke();
+  }
+  // Two broad, barely-there light bands break up the flat gradient.
+  // Position quantised to 4px so each band gradient is a cached object.
+  for (let i = 0; i < 3; i++) {
+    const by = Math.round((WATER_Y + 70 + i * 96 + Math.sin(time * 0.35 + i * 2.1) * 9) / 4) * 4;
+    const alpha = Math.round(0.045 * (1 - pal.dark * 0.7) * 200) / 200;
+    ctx.fillStyle = cachedGradient(`band|${by}|${alpha}`, () => {
+      const g = ctx.createLinearGradient(0, by - 26, 0, by + 26);
+      g.addColorStop(0, 'rgba(190,228,255,0)');
+      g.addColorStop(0.5, `rgba(190,228,255,${alpha})`);
+      g.addColorStop(1, 'rgba(190,228,255,0)');
+      return g;
+    });
+    ctx.fillRect(0, by - 26, W, 52);
+  }
+  ctx.restore();
+  // Light rays slanting into the depths (day and dusk).
+  if (pal.dark < 0.65) {
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    for (let i = 0; i < 6; i++) {
+      const x = 420 + i * 150 + Math.sin(time * 0.23 + i * 1.9) * 26;
+      const gx = Math.round(x / 16) * 16;
+      const alpha = Math.round(0.10 * (1 - pal.dark) * 100) / 100;
+      ctx.fillStyle = cachedGradient(`ray|${gx}|${alpha}`, () => {
+        const g = ctx.createLinearGradient(gx, WATER_Y, gx + 130, H);
+        g.addColorStop(0, `rgba(190,230,255,${alpha})`);
+        g.addColorStop(1, 'rgba(190,230,255,0)');
+        return g;
+      });
+      ctx.beginPath();
+      ctx.moveTo(x, WATER_Y);
+      ctx.lineTo(x + 56, WATER_Y);
+      ctx.lineTo(x + 196, H);
+      ctx.lineTo(x + 110, H);
+      ctx.closePath(); ctx.fill();
+    }
+    ctx.restore();
+  }
+  drawWeed(ctx, pal, spot, time, WATER_Y + 120 + spot.depth * 250);
 }
 
 function drawWeed(ctx, pal, spot, time, bedY) {
   const clumps = spot.id === 'reeds' ? 26 : spot.id === 'pier' ? 14 : 8;
   ctx.strokeStyle = mix('#2e7d5b', '#0f2c2c', pal.dark);
   ctx.lineCap = 'round';
-  for (let i = 0; i < clumps; i++) {
-    const x = 360 + hash(i * 37 + spot.depth * 60) * 900;
-    const base = bedY + 34 + hash(i * 41) * 54;
-    for (let b = 0; b < 4; b++) {
+  // One batched path per blade width (4 strokes instead of up to 104).
+  for (let b = 0; b < 4; b++) {
+    ctx.lineWidth = 3.4 - b * 0.5;
+    ctx.beginPath();
+    for (let i = 0; i < clumps; i++) {
+      const x = 360 + hash(i * 37 + spot.depth * 60) * 900;
+      const base = bedY + 34 + hash(i * 41) * 54;
       const hgt = 44 + hash(i * 43 + b) * 66;
       const sway = Math.sin(time * 1.1 + i + b * 1.4) * 9;
-      ctx.lineWidth = 3.4 - b * 0.5;
-      ctx.beginPath();
       ctx.moveTo(x + b * 6 - 9, base);
       ctx.quadraticCurveTo(x + b * 6 - 9 + sway * 0.4, base - hgt * 0.6, x + b * 6 - 9 + sway, base - hgt);
-      ctx.stroke();
     }
+    ctx.stroke();
   }
 }
 
@@ -462,7 +556,26 @@ export function drawRipple(ctx, x, y, radius, alpha) {
 }
 
 // The pier the angler stands on, market stalls behind, lanterns overhead.
+// Stalls, posts, deck and crates are still life: one cached layer blit.
+// The breathing post rings and swaying lantern strings stay per-frame.
 export function drawPier(ctx, pal, spotId, time, lanternLevel) {
+  const deckY = WATER_Y + 14;
+  drawLayer(ctx, 'pier', `${pal.bucket}`, 410, 258, (g) => {
+    g.translate(0, -(deckY - 104));
+    paintPierStatic(g, pal);
+  }, 0, deckY - 104);
+  for (const [pi, x] of [58, 168, 278, 368].entries()) {
+    const ringPhase = (time * 0.22 + pi * 0.27) % 1;
+    ctx.strokeStyle = `rgba(225,246,255,${0.20 * (1 - ringPhase)})`;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.ellipse(x + 6, WATER_Y + 16, 14 + ringPhase * 26, 3.6 + ringPhase * 6.5, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  drawLanternString(ctx, pal, time, lanternLevel, spotId);
+}
+
+function paintPierStatic(ctx, pal) {
   const deckY = WATER_Y + 14;
   // Market stall silhouettes on the bank (the night market you sell to).
   ctx.fillStyle = mix('#33506b', '#0d1830', pal.dark);
@@ -483,16 +596,13 @@ export function drawPier(ctx, pal, spotId, time, lanternLevel) {
   // slow breathing ring where wood meets surface.
   ctx.fillStyle = mix('#5a4230', '#1c2436', pal.dark);
   for (const x of [58, 168, 278, 368]) ctx.fillRect(x, deckY, 13, 150);
-  for (const [pi, x] of [58, 168, 278, 368].entries()) {
-    ctx.fillStyle = 'rgba(8,20,34,0.35)';
-    ctx.beginPath(); ctx.ellipse(x + 6, WATER_Y + 16, 17, 4.5, 0, 0, Math.PI * 2); ctx.fill();
-    const ringPhase = (time * 0.22 + pi * 0.27) % 1;
-    ctx.strokeStyle = `rgba(225,246,255,${0.20 * (1 - ringPhase)})`;
-    ctx.lineWidth = 1.6;
-    ctx.beginPath();
-    ctx.ellipse(x + 6, WATER_Y + 16, 14 + ringPhase * 26, 3.6 + ringPhase * 6.5, 0, 0, Math.PI * 2);
-    ctx.stroke();
+  ctx.fillStyle = 'rgba(8,20,34,0.35)';
+  ctx.beginPath();
+  for (const x of [58, 168, 278, 368]) {
+    ctx.moveTo(x + 23, WATER_Y + 16);
+    ctx.ellipse(x + 6, WATER_Y + 16, 17, 4.5, 0, 0, Math.PI * 2);
   }
+  ctx.fill();
   // Deck planks.
   for (let x = 0; x < 402; x += 34) {
     ctx.fillStyle = mix(x % 68 === 0 ? '#7d5c3d' : '#8a6845', '#232c42', pal.dark * 0.8);
@@ -516,7 +626,6 @@ export function drawPier(ctx, pal, spotId, time, lanternLevel) {
   ctx.lineWidth = 3;
   ctx.beginPath(); ctx.ellipse(322, deckY - 4, 17, 6, 0, 0, Math.PI * 2); ctx.stroke();
   ctx.beginPath(); ctx.ellipse(322, deckY - 9, 13, 5, 0, 0, Math.PI * 2); ctx.stroke();
-  drawLanternString(ctx, pal, time, lanternLevel, spotId);
 }
 
 function drawLanternString(ctx, pal, time, lanternLevel, spotId) {
@@ -542,34 +651,49 @@ function drawLanternString(ctx, pal, time, lanternLevel, spotId) {
   }
 }
 
-export function drawLantern(ctx, x, y, r, lit, huePick = 0) {
+// One lantern, painted once into a sprite (glow, body, ribs, caps, tassel)
+// per hue + quantised lit level + radius, then blitted wherever it sways.
+// Fourteen lanterns used to mean twenty-eight gradients a frame; now zero.
+const lanternSprites = new Map();
+function lanternSprite(r, lit, huePick) {
+  const litKey = Math.round(lit * 16) / 16;
+  const rKey = Math.round(r * 2) / 2;
+  const key = `${huePick % 3}|${litKey}|${rKey}`;
+  let sprite = lanternSprites.get(key);
+  if (sprite) return sprite;
   const colors = ['#e8543d', '#f2a03d', '#e8d44d'];
-  if (lit > 0.3) {
-    const glow = ctx.createRadialGradient(x, y, 0, x, y, r * 3.4);
-    glow.addColorStop(0, `rgba(255,190,90,${0.34 * lit})`);
-    glow.addColorStop(1, 'rgba(255,190,90,0)');
-    ctx.fillStyle = glow;
-    ctx.beginPath(); ctx.arc(x, y, r * 3.4, 0, Math.PI * 2); ctx.fill();
-  }
+  const half = Math.ceil(rKey * 3.4) + 2;
+  sprite = { canvas: makeCanvas(half * 2, half * 2), half };
+  const ctx = sprite.canvas.getContext('2d');
+  const x = half, y = half, rr = rKey;
+  if (litKey > 0.3) drawGlow(ctx, x, y, rr * 3.4, '255,190,90', 0.34 * litKey);
   ctx.strokeStyle = 'rgba(20,28,44,0.8)';
   ctx.lineWidth = 1.6;
-  ctx.beginPath(); ctx.moveTo(x, y - r - 9); ctx.lineTo(x, y - r); ctx.stroke();
-  const body = ctx.createRadialGradient(x - r * 0.3, y - r * 0.3, r * 0.2, x, y, r * 1.15);
-  body.addColorStop(0, lit > 0.4 ? '#ffe9b0' : colors[huePick % 3]);
+  ctx.beginPath(); ctx.moveTo(x, y - rr - 9); ctx.lineTo(x, y - rr); ctx.stroke();
+  const body = ctx.createRadialGradient(x - rr * 0.3, y - rr * 0.3, rr * 0.2, x, y, rr * 1.15);
+  body.addColorStop(0, litKey > 0.4 ? '#ffe9b0' : colors[huePick % 3]);
   body.addColorStop(1, colors[huePick % 3]);
   ctx.fillStyle = body;
-  ctx.beginPath(); ctx.ellipse(x, y, r * 0.86, r, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(x, y, rr * 0.86, rr, 0, 0, Math.PI * 2); ctx.fill();
   ctx.strokeStyle = 'rgba(120,40,20,0.45)';
   ctx.lineWidth = 1;
   for (const f of [-0.5, 0, 0.5]) {
-    ctx.beginPath(); ctx.ellipse(x, y, Math.abs(f) * r * 0.86 + 1, r, 0, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath(); ctx.ellipse(x, y, Math.abs(f) * rr * 0.86 + 1, rr, 0, 0, Math.PI * 2); ctx.stroke();
   }
   ctx.fillStyle = '#8c2f1d';
-  ctx.fillRect(x - r * 0.34, y - r - 3, r * 0.68, 4);
-  ctx.fillRect(x - r * 0.34, y + r - 1, r * 0.68, 4);
+  ctx.fillRect(x - rr * 0.34, y - rr - 3, rr * 0.68, 4);
+  ctx.fillRect(x - rr * 0.34, y + rr - 1, rr * 0.68, 4);
   ctx.strokeStyle = '#c9402e';
   ctx.lineWidth = 2;
-  ctx.beginPath(); ctx.moveTo(x, y + r + 3); ctx.lineTo(x, y + r + 13); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(x, y + rr + 3); ctx.lineTo(x, y + rr + 13); ctx.stroke();
+  if (lanternSprites.size > 64) lanternSprites.clear();
+  lanternSprites.set(key, sprite);
+  return sprite;
+}
+
+export function drawLantern(ctx, x, y, r, lit, huePick = 0) {
+  const sprite = lanternSprite(r, lit, huePick);
+  ctx.drawImage(sprite.canvas, x - sprite.half, y - sprite.half);
 }
 
 // Broken lantern reflections: each lantern throws a shimmering column of
@@ -583,6 +707,8 @@ export function drawLanternReflections(ctx, pal, spotId, time, lanternLevel) {
   ctx.save();
   ctx.beginPath(); ctx.rect(0, WATER_Y + 2, W, 150); ctx.clip();
   ctx.globalCompositeOperation = 'lighter';
+  // Batched by colour + quantised alpha/width: ~150 dashes, few strokes.
+  const batches = new Map();
   for (let s = 0; s < strings; s++) {
     const x0 = -10, x1 = 470 + s * 190;
     const count = 7 + s * 2;
@@ -600,16 +726,26 @@ export function drawLanternReflections(ctx, pal, spotId, time, lanternLevel) {
         const half = (15 - d * 8) * (0.55 + hash(i * 17 + k * 3) * 0.7)
           * (0.8 + lanternLevel * 0.12);
         const flicker = 0.6 + 0.4 * Math.sin(time * 3.1 + i * 3.7 + k * 2.2);
-        const alpha = lit * 0.44 * (1 - d) * (1 - d) * flicker;
+        const alpha = Math.round(lit * 0.44 * (1 - d) * (1 - d) * flicker * 32) / 32;
         if (alpha < 0.012) continue;
-        ctx.strokeStyle = `rgba(${warm},${alpha})`;
-        ctx.lineWidth = 1.6 + d * 1.6;
-        ctx.beginPath();
-        ctx.moveTo(cx + wob - half, y);
-        ctx.lineTo(cx + wob + half, y);
-        ctx.stroke();
+        const width = Math.round((1.6 + d * 1.6) * 2) / 2;
+        const key = `${warm}|${alpha}|${width}`;
+        let dashes = batches.get(key);
+        if (!dashes) { dashes = []; batches.set(key, dashes); }
+        dashes.push(cx + wob - half, y, cx + wob + half);
       }
     }
+  }
+  for (const [key, segs] of batches) {
+    const [warm, alpha, width] = key.split('|');
+    ctx.strokeStyle = `rgba(${warm},${alpha})`;
+    ctx.lineWidth = Number(width);
+    ctx.beginPath();
+    for (let i = 0; i < segs.length; i += 3) {
+      ctx.moveTo(segs[i], segs[i + 1]);
+      ctx.lineTo(segs[i + 2], segs[i + 1]);
+    }
+    ctx.stroke();
   }
   ctx.restore();
 }
@@ -617,24 +753,28 @@ export function drawLanternReflections(ctx, pal, spotId, time, lanternLevel) {
 // Reeds at the shallows, buoys in the channel: the spot reads at a glance.
 export function drawSpotDressing(ctx, pal, spotId, time) {
   if (spotId === 'reeds') {
+    // All stems share one style: a single batched stroke, cattails one fill.
+    ctx.strokeStyle = mix('#3d7d4f', '#12302e', pal.dark);
+    ctx.lineWidth = 3.6;
+    ctx.beginPath();
+    const cattails = [];
     for (let i = 0; i < 30; i++) {
       const x = 430 + hash(i * 7) * 810;
       if (x > 560 && x < 1020 && i % 3 !== 0) continue; // keep the casting lane open
       const hgt = 62 + hash(i * 11) * 78;
       const sway = Math.sin(time * 1.3 + i * 1.7) * 6;
-      ctx.strokeStyle = mix('#3d7d4f', '#12302e', pal.dark);
-      ctx.lineWidth = 3.6;
-      ctx.beginPath();
       ctx.moveTo(x, WATER_Y + 26);
       ctx.quadraticCurveTo(x + sway * 0.4, WATER_Y - hgt * 0.55, x + sway, WATER_Y - hgt);
-      ctx.stroke();
-      if (i % 4 === 0) {
-        ctx.fillStyle = mix('#7a4a26', '#2c2436', pal.dark);
-        ctx.beginPath();
-        ctx.ellipse(x + sway, WATER_Y - hgt - 8, 4.6, 13, sway * 0.02, 0, Math.PI * 2);
-        ctx.fill();
-      }
+      if (i % 4 === 0) cattails.push([x + sway, WATER_Y - hgt - 8, sway * 0.02]);
     }
+    ctx.stroke();
+    ctx.fillStyle = mix('#7a4a26', '#2c2436', pal.dark);
+    ctx.beginPath();
+    for (const [x, y, rot] of cattails) {
+      ctx.moveTo(x + 4.6, y);
+      ctx.ellipse(x, y, 4.6, 13, rot, 0, Math.PI * 2);
+    }
+    ctx.fill();
     // Lily pads with one brave flower.
     for (let i = 0; i < 7; i++) {
       const x = 500 + hash(i * 13) * 700;
@@ -668,11 +808,7 @@ export function drawSpotDressing(ctx, pal, spotId, time) {
       ctx.fillRect(x - 11.5, WATER_Y - 8 + bob, 23, 7);
       if (pal.dark > 0.3) {
         const blink = (Math.sin(time * 2.4 + phase) > 0.55) ? 0.9 : 0.08;
-        const glow = ctx.createRadialGradient(x, WATER_Y - 27 + bob, 0, x, WATER_Y - 27 + bob, 30);
-        glow.addColorStop(0, `rgba(255,90,70,${blink})`);
-        glow.addColorStop(1, 'rgba(255,90,70,0)');
-        ctx.fillStyle = glow;
-        ctx.beginPath(); ctx.arc(x, WATER_Y - 27 + bob, 30, 0, Math.PI * 2); ctx.fill();
+        drawGlow(ctx, x, WATER_Y - 27 + bob, 30, '255,90,70', blink);
       }
     }
   } else {
@@ -745,11 +881,20 @@ export function drawParticles(ctx, particles) {
   ctx.globalAlpha = 1;
 }
 
-// Vignette + a whisper of film grain feel via corner shading.
+// Vignette + a whisper of film grain feel via corner shading. Pre-rendered
+// per darkness bucket: a full-screen radial fill every frame is exactly
+// the kind of cost this layer exists to remove.
 export function drawVignette(ctx, pal) {
-  const grad = ctx.createRadialGradient(W / 2, H / 2, H * 0.42, W / 2, H / 2, W * 0.72);
-  grad.addColorStop(0, 'rgba(0,0,0,0)');
-  grad.addColorStop(1, `rgba(4,10,22,${0.22 + pal.dark * 0.18})`);
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, W, H);
+  const darkKey = Math.round(pal.dark * 32) / 32;
+  // Half resolution, scaled up: a vignette is all soft falloff, so the
+  // upscale is invisible and the per-frame blend touches a quarter of
+  // the pixels a full-screen radial fill used to.
+  drawLayer(ctx, 'vignette', `${darkKey}`, W / 2, H / 2, (g) => {
+    g.scale(0.5, 0.5);
+    const grad = g.createRadialGradient(W / 2, H / 2, H * 0.42, W / 2, H / 2, W * 0.72);
+    grad.addColorStop(0, 'rgba(0,0,0,0)');
+    grad.addColorStop(1, `rgba(4,10,22,${0.22 + darkKey * 0.18})`);
+    g.fillStyle = grad;
+    g.fillRect(0, 0, W, H);
+  }, 0, 0, W, H);
 }

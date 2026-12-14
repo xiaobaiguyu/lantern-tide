@@ -2,6 +2,8 @@
 // with real tension, and the line itself — slack curve when waiting, a singing
 // straight edge when a fish is on, droplets flying off it as it tightens.
 
+import { cachedGradient, drawGlow } from './perf.js';
+
 export const ANGLER_X = 268;
 export const DECK_Y = 336; // WATER_Y + 14, kept in step with render.js
 
@@ -57,10 +59,15 @@ export function drawAngler(ctx, pose, pal, time) {
   ctx.beginPath(); ctx.ellipse(x + 28, feet - 2, 13, 5.5, 0, 0, Math.PI * 2); ctx.fill();
 
   // Teal coat with a sash, flaring a little in the evening breeze.
-  const coat = ctx.createLinearGradient(x, shoulder.y, x, hip.y + 16);
-  coat.addColorStop(0, '#1f7a72');
-  coat.addColorStop(1, '#155a58');
-  ctx.fillStyle = coat;
+  // The coat gradient's geometry barely moves (breathing), so it is cached
+  // on a 4px grid instead of rebuilt every frame.
+  const coatTop = Math.round(shoulder.y / 4) * 4;
+  ctx.fillStyle = cachedGradient(`coat|${coatTop}`, () => {
+    const g = ctx.createLinearGradient(x, coatTop, x, hip.y + 16);
+    g.addColorStop(0, '#1f7a72');
+    g.addColorStop(1, '#155a58');
+    return g;
+  });
   ctx.beginPath();
   ctx.moveTo(shoulder.x - 17, shoulder.y - 4);
   ctx.quadraticCurveTo(shoulder.x + 20, shoulder.y - 8, shoulder.x + 19, shoulder.y + 22);
@@ -215,13 +222,7 @@ export function drawLine(ctx, tip, target, taut, time) {
 export function drawBobber(ctx, x, y, dip, glow, time) {
   const bob = Math.sin(time * 2.6 + x * 0.02) * 2;
   const yy = y + bob + dip * 13;
-  if (glow) {
-    const g = ctx.createRadialGradient(x, yy, 0, x, yy, 34);
-    g.addColorStop(0, 'rgba(140,255,210,0.55)');
-    g.addColorStop(1, 'rgba(140,255,210,0)');
-    ctx.fillStyle = g;
-    ctx.beginPath(); ctx.arc(x, yy, 34, 0, Math.PI * 2); ctx.fill();
-  }
+  if (glow) drawGlow(ctx, x, yy, 34, '140,255,210', 0.55);
   ctx.save();
   ctx.translate(x, yy);
   ctx.rotate(Math.sin(time * 2.2) * 0.12 + dip * 0.3);

@@ -1,6 +1,8 @@
 // fish.js — painting each species so it looks like itself: body plan, pattern,
 // fins and tail are all driven by the species table, never a generic fish blob.
 
+import { cachedGradient, drawGlow } from './perf.js';
+
 // Deterministic little hash so a species' spots stay put between frames.
 function hash(n) {
   const x = Math.sin(n * 127.1 + 311.7) * 43758.5453;
@@ -79,11 +81,7 @@ function paintPattern(ctx, sp, len, depth, bend, seed) {
     for (let i = 0; i < 9; i++) {
       const x = len * (0.38 - i * 0.105);
       const y = bend * (1 + i * 0.16) + h * 0.12;
-      const glow = ctx.createRadialGradient(x, y, 0, x, y, len * 0.07);
-      glow.addColorStop(0, 'rgba(255,226,122,0.95)');
-      glow.addColorStop(1, 'rgba(255,226,122,0)');
-      ctx.fillStyle = glow;
-      ctx.beginPath(); ctx.arc(x, y, len * 0.07, 0, Math.PI * 2); ctx.fill();
+      drawGlow(ctx, x, y, len * 0.07, '255,226,122', 0.95);
     }
   } else if (sp.pattern === 'moonpatch') {
     ctx.fillStyle = c.mark;
@@ -101,11 +99,14 @@ function paintPattern(ctx, sp, len, depth, bend, seed) {
       ctx.closePath(); ctx.globalAlpha = 0.8; ctx.fill(); ctx.globalAlpha = 1;
     }
   } else if (sp.pattern === 'shine') {
-    const sheen = ctx.createLinearGradient(0, -h / 2, 0, h / 2);
-    sheen.addColorStop(0, 'rgba(255,255,255,0)');
-    sheen.addColorStop(0.45, 'rgba(255,255,255,0.85)');
-    sheen.addColorStop(0.6, 'rgba(255,255,255,0)');
-    ctx.fillStyle = sheen;
+    const hKey = Math.round(h);
+    ctx.fillStyle = cachedGradient(`fish-shine|${hKey}`, () => {
+      const g = ctx.createLinearGradient(0, -hKey / 2, 0, hKey / 2);
+      g.addColorStop(0, 'rgba(255,255,255,0)');
+      g.addColorStop(0.45, 'rgba(255,255,255,0.85)');
+      g.addColorStop(0.6, 'rgba(255,255,255,0)');
+      return g;
+    });
     ctx.fillRect(-len / 2, -h / 2 + bend, len, h);
   }
   ctx.restore();
@@ -133,11 +134,7 @@ function drawJunk(ctx, sp, len, bend) {
       ctx.stroke();
     }
   } else { // sunken tin lantern, still glowing
-    const glow = ctx.createRadialGradient(0, 0, 0, 0, 0, len * 0.75);
-    glow.addColorStop(0, 'rgba(255,217,122,0.55)');
-    glow.addColorStop(1, 'rgba(255,217,122,0)');
-    ctx.fillStyle = glow;
-    ctx.beginPath(); ctx.arc(0, 0, len * 0.75, 0, Math.PI * 2); ctx.fill();
+    drawGlow(ctx, 0, 0, len * 0.75, '255,217,122', 0.55);
     ctx.fillStyle = '#ffd97a';
     ctx.beginPath(); ctx.ellipse(0, 0, len * 0.24, len * 0.34, 0, 0, Math.PI * 2); ctx.fill();
     ctx.strokeStyle = sp.colors.back; ctx.lineWidth = len * 0.035;
@@ -200,11 +197,16 @@ export function drawFish(ctx, sp, x, y, len, dir, swim, alpha = 1, seed = 1, exe
   ctx.quadraticCurveTo(-len * 0.05, -h * (sp.shape === 'deep' ? 0.95 : 0.78) + bend * 1.2, -len * 0.3, -h * 0.36 + bend * 1.7);
   ctx.quadraticCurveTo(-len * 0.05, -h * 0.5 + bend * 1.3, len * 0.18, -h * 0.44 + bend * 0.8);
   ctx.fill();
-  // Body with a back-to-belly gradient.
-  const grad = ctx.createLinearGradient(0, -h / 2, 0, h / 2);
-  grad.addColorStop(0, sp.colors.back);
-  grad.addColorStop(0.55, sp.colors.back);
-  grad.addColorStop(1, sp.colors.belly);
+  // Body with a back-to-belly gradient. Local-space geometry, so the
+  // gradient object is cacheable per species + rounded body height.
+  const hKey = Math.round(h);
+  const grad = cachedGradient(`fish-body|${sp.colors.back}|${sp.colors.belly}|${hKey}`, () => {
+    const g = ctx.createLinearGradient(0, -hKey / 2, 0, hKey / 2);
+    g.addColorStop(0, sp.colors.back);
+    g.addColorStop(0.55, sp.colors.back);
+    g.addColorStop(1, sp.colors.belly);
+    return g;
+  });
   bodyPath(ctx, len, plan.depth, plan.nose, bend);
   ctx.fillStyle = grad;
   ctx.fill();
@@ -214,20 +216,31 @@ export function drawFish(ctx, sp, x, y, len, dir, swim, alpha = 1, seed = 1, exe
   ctx.save();
   bodyPath(ctx, len, plan.depth, plan.nose, bend);
   ctx.clip();
-  const shade = ctx.createLinearGradient(0, -h * 0.62, 0, h * 0.62);
-  shade.addColorStop(0, 'rgba(6,18,32,0.34)');
-  shade.addColorStop(0.34, 'rgba(6,18,32,0.05)');
-  shade.addColorStop(0.52, 'rgba(255,252,238,0.20)');
-  shade.addColorStop(0.72, 'rgba(255,252,238,0.04)');
-  shade.addColorStop(1, 'rgba(10,26,44,0.20)');
+  const shade = cachedGradient(`fish-shade|${hKey}`, () => {
+    const g = ctx.createLinearGradient(0, -hKey * 0.62, 0, hKey * 0.62);
+    g.addColorStop(0, 'rgba(6,18,32,0.34)');
+    g.addColorStop(0.34, 'rgba(6,18,32,0.05)');
+    g.addColorStop(0.52, 'rgba(255,252,238,0.20)');
+    g.addColorStop(0.72, 'rgba(255,252,238,0.04)');
+    g.addColorStop(1, 'rgba(10,26,44,0.20)');
+    return g;
+  });
   ctx.fillStyle = shade;
   ctx.fillRect(-len * 0.55, -h * 0.7 + bend, len * 1.1, h * 1.4);
   // A wet sheen sweeping along the flank as the body rolls through a stroke.
-  const sheenX = Math.sin(swim - 0.4) * len * 0.16;
-  const sheen = ctx.createLinearGradient(sheenX - len * 0.2, 0, sheenX + len * 0.2, 0);
-  sheen.addColorStop(0, 'rgba(255,255,255,0)');
-  sheen.addColorStop(0.5, `rgba(255,255,255,${0.10 + exert * 0.10})`);
-  sheen.addColorStop(1, 'rgba(255,255,255,0)');
+  // Position and strength are quantised so the gradient itself is cacheable;
+  // the sweep still moves in fine steps, it just reuses paint objects.
+  const lenKey = Math.round(len);
+  const sheenStep = Math.round(Math.sin(swim - 0.4) * 8) / 8;
+  const sheenX = sheenStep * lenKey * 0.16;
+  const sheenAlpha = Math.round((0.10 + exert * 0.10) * 20) / 20;
+  const sheen = cachedGradient(`fish-sheen|${lenKey}|${sheenStep}|${sheenAlpha}`, () => {
+    const g = ctx.createLinearGradient(sheenX - lenKey * 0.2, 0, sheenX + lenKey * 0.2, 0);
+    g.addColorStop(0, 'rgba(255,255,255,0)');
+    g.addColorStop(0.5, `rgba(255,255,255,${sheenAlpha})`);
+    g.addColorStop(1, 'rgba(255,255,255,0)');
+    return g;
+  });
   ctx.fillStyle = sheen;
   ctx.fillRect(-len * 0.55, -h * 0.7 + bend, len * 1.1, h * 1.4);
   // Gill-plate shadow: depth where the head meets the body.
@@ -285,10 +298,53 @@ export function drawFish(ctx, sp, x, y, len, dir, swim, alpha = 1, seed = 1, exe
 }
 
 // A soft underwater shadow version: same silhouette, one flat colour.
+// Fast path — tail, dorsal fin and body as flat fills only. A shadow has
+// no pattern, eye or gradient to see, so it must not pay for them: this
+// runs for every ambient fish, every frame.
 export function drawFishShadow(ctx, sp, x, y, len, dir, swim, alpha) {
+  const plan = BODY[sp.shape] || BODY.deep;
+  const bend = Math.sin(swim) * len * (0.028 + 0.35 * 0.038);
+  const headSteady = Math.sin(swim - 0.55) * len * 0.008;
+  const h = len * plan.depth;
+  const wag = Math.sin(swim - 0.9) * len * (0.11 + 0.35 * 0.13);
   ctx.save();
-  ctx.globalAlpha = alpha;
-  const flat = { ...sp, pattern: 'none', colors: { back: '#0a2438', belly: '#0a2438', fin: '#0a2438', mark: '#0a2438' } };
-  drawFish(ctx, flat, x, y, len, dir, swim, 1, 7);
+  ctx.translate(x, y + headSteady);
+  ctx.scale(dir, 1);
+  // Slightly deeper than the old flat colour: the full drawFish path used
+  // to stack a shade gradient over the silhouette, darkening it further.
+  ctx.globalAlpha = Math.min(0.85, alpha * 1.45);
+  ctx.fillStyle = '#071c2e';
+  if (sp.shape === 'junk') {
+    ctx.beginPath(); ctx.ellipse(0, bend, len * 0.3, len * 0.34, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+    return;
+  }
+  // Tail fin, wagging against the body bend (same geometry as drawFish).
+  ctx.beginPath();
+  ctx.moveTo(-len * 0.46, bend * 2.1);
+  if (sp.shape === 'round') {
+    ctx.quadraticCurveTo(-len * 0.66, -h * 0.62 + wag, -len * 0.8, -h * 0.1 + wag * 1.25);
+    ctx.quadraticCurveTo(-len * 0.64, bend * 2.1 + wag * 0.6, -len * 0.8, h * 0.48 + wag * 1.25);
+    ctx.quadraticCurveTo(-len * 0.66, h * 0.6 + wag, -len * 0.46, bend * 2.1);
+  } else if (sp.shape === 'armored') {
+    ctx.lineTo(-len * 0.82, -h * 0.95 + wag);
+    ctx.lineTo(-len * 0.68, bend * 2.1 + wag * 0.5);
+    ctx.lineTo(-len * 0.76, h * 0.55 + wag);
+    ctx.closePath();
+  } else {
+    ctx.lineTo(-len * (0.5 + plan.tail), -h * 0.72 + wag);
+    ctx.quadraticCurveTo(-len * 0.62, bend * 2.1 + wag * 0.5, -len * (0.5 + plan.tail), h * 0.72 + wag);
+    ctx.closePath();
+  }
+  ctx.fill();
+  // Dorsal fin.
+  ctx.beginPath();
+  ctx.moveTo(len * 0.18, -h * 0.44 + bend * 0.8);
+  ctx.quadraticCurveTo(-len * 0.05, -h * (sp.shape === 'deep' ? 0.95 : 0.78) + bend * 1.2, -len * 0.3, -h * 0.36 + bend * 1.7);
+  ctx.quadraticCurveTo(-len * 0.05, -h * 0.5 + bend * 1.3, len * 0.18, -h * 0.44 + bend * 0.8);
+  ctx.fill();
+  // Body silhouette.
+  bodyPath(ctx, len, plan.depth, plan.nose, bend);
+  ctx.fill();
   ctx.restore();
 }

@@ -5,10 +5,12 @@
 import { SPOTS, SCENES, BAITS, UPGRADES, SPECIES, speciesById, rollSpecies, rollWeightKg, valueOf } from './species.js';
 import { drawFish, drawFishShadow } from './fish.js';
 import {
-  W, H, WATER_Y, paletteAt, drawSky, drawFarShore, drawWater, drawSurface,
+  W, H, WATER_Y, paletteAt, drawSkyBase, drawSkyLife, drawShoreAndWater,
+  drawFarShoreLife, drawWaterLife, drawSurface,
   drawRipple, drawPier, drawSpotDressing, drawMotes, drawBubbles, drawParticles,
   drawVignette, drawLanternReflections,
 } from './render.js';
+import { drawGlow, setLayerScale } from './perf.js';
 import { ANGLER_X, DECK_Y, rodTip, drawAngler, drawLine, drawBobber } from './angler.js';
 import {
   drawHUD, drawHint, drawPowerMeter, drawTensionMeter, drawTitle,
@@ -805,9 +807,12 @@ function draw() {
     ctx.translate(Math.sin(state.time * 71) * state.shake * 4,
       Math.cos(state.time * 83) * state.shake * 3);
   }
-  drawSky(ctx, pal, state.timeOfDay, state.time);
-  drawFarShore(ctx, pal, state.spot.id, state.time, state.scene.id);
-  drawWater(ctx, pal, state.spot, state.time);
+  // Still painting in cached layers, living sky behind the far shore.
+  drawSkyBase(ctx, pal);
+  drawSkyLife(ctx, pal, state.timeOfDay, state.time);
+  drawShoreAndWater(ctx, pal, state.spot, state.scene.id);
+  drawFarShoreLife(ctx, pal, state.spot.id, state.time, state.scene.id);
+  drawWaterLife(ctx, pal, state.spot, state.time);
   drawAmbientFish(pal);
   drawLanternReflections(ctx, pal, state.spot.id, state.time, state.upgrades.lantern);
   drawSpotDressing(ctx, pal, state.spot.id, state.time);
@@ -900,11 +905,7 @@ function drawBiteReflection(a) {
   const pulse = 0.75 + Math.sin(state.time * 18) * 0.25;
   ctx.save();
   ctx.globalCompositeOperation = 'lighter';
-  const glow = ctx.createRadialGradient(b.x, WATER_Y + 54, 4, b.x, WATER_Y + 54, 150);
-  glow.addColorStop(0, `rgba(255,220,130,${0.5 * pulse})`);
-  glow.addColorStop(1, 'rgba(255,220,130,0)');
-  ctx.fillStyle = glow;
-  ctx.beginPath(); ctx.ellipse(b.x, WATER_Y + 54, 160, 74, 0, 0, Math.PI * 2); ctx.fill();
+  drawGlow(ctx, b.x, WATER_Y + 54, 160, '255,220,130', 0.5 * pulse, 74);
   ctx.restore();
   const flat = {
     ...a.sp, pattern: 'none',
@@ -918,13 +919,14 @@ function drawBiteReflection(a) {
   ctx.beginPath();
   ctx.arc(b.x, WATER_Y - 64, 30, -Math.PI / 2, -Math.PI / 2 + t * Math.PI * 2);
   ctx.stroke();
-  ctx.fillStyle = '#fff6e0';
   ctx.font = '700 30px "Segoe UI", sans-serif';
   ctx.textAlign = 'center';
-  ctx.shadowColor = 'rgba(232,161,61,0.9)';
-  ctx.shadowBlur = 16;
+  // Amber halo by stacked offsets, not a live shadowBlur.
+  drawGlow(ctx, b.x, WATER_Y - 122, 74, '232,161,61', 0.5, 30);
+  ctx.fillStyle = 'rgba(232,161,61,0.55)';
+  ctx.fillText('HOOK!', b.x, WATER_Y - 110);
+  ctx.fillStyle = '#fff6e0';
   ctx.fillText('HOOK!', b.x, WATER_Y - 112);
-  ctx.shadowBlur = 0;
   ctx.textAlign = 'left';
 }
 
@@ -1223,10 +1225,20 @@ window.addEventListener('keyup', (e) => {
   if (key === ' ') releaseAction('space');
 });
 
+// View geometry is cached here and refreshed only on resize: reading
+// layout (getBoundingClientRect) every frame can force a reflow.
+const view = { scale: 1, ox: 0, oy: 0 };
 function resize() {
   const dpr = Math.min(2, window.devicePixelRatio || 1);
   canvas.width = Math.round(window.innerWidth * dpr);
   canvas.height = Math.round(window.innerHeight * dpr);
+  const rect = canvas.getBoundingClientRect();
+  view.scale = Math.min(rect.width / W, rect.height / H) * dpr;
+  view.ox = (canvas.width - W * view.scale) / 2;
+  view.oy = (canvas.height - H * view.scale) / 2;
+  // Cached layers paint at display resolution (quantised), so a retina
+  // screen gets crisp backdrops instead of an upscaled logical bitmap.
+  setLayerScale(Math.min(2, Math.max(0.5, Math.round(view.scale * 4) / 4)));
 }
 window.addEventListener('resize', resize);
 resize();
@@ -1242,13 +1254,18 @@ let last = performance.now();
 function frame(now) {
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
-  const rect = canvas.getBoundingClientRect();
-  const scale = Math.min(rect.width / W, rect.height / H) * Math.min(2, window.devicePixelRatio || 1);
-  const ox = (canvas.width - W * scale) / 2;
-  const oy = (canvas.height - H * scale) / 2;
+  const { scale, ox, oy } = view;
   ctx.setTransform(1, 0, 0, 1, 0, 0);
+  // Letterbox margins only: the backdrop blit covers the playfield itself.
   ctx.fillStyle = '#0b1626';
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  if (ox > 0.5) {
+    ctx.fillRect(0, 0, Math.ceil(ox), canvas.height);
+    ctx.fillRect(canvas.width - Math.ceil(ox), 0, Math.ceil(ox), canvas.height);
+  }
+  if (oy > 0.5) {
+    ctx.fillRect(0, 0, canvas.width, Math.ceil(oy));
+    ctx.fillRect(0, canvas.height - Math.ceil(oy), canvas.width, Math.ceil(oy));
+  }
   ctx.setTransform(scale, 0, 0, scale, ox, oy);
   update(dt);
   draw();

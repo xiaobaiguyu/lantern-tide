@@ -5,6 +5,7 @@
 import { SPOTS, SCENES, BAITS, UPGRADES, SPECIES, rarityStars, phaseName, clockLabel } from './species.js';
 import { drawFish } from './fish.js';
 import { W, H, WATER_Y } from './render.js';
+import { cachedGradient, drawGlow, makeCanvas } from './perf.js';
 
 // Angler rank: a long-arc goal beside the daily market order. Score blends
 // fish landed, species met and perfect hooks, so variety beats grinding.
@@ -43,22 +44,48 @@ export function roundRect(ctx, x, y, w, h, r) {
   ctx.closePath();
 }
 
+// Panels are pre-rendered sprites: the soft shadowBlur drop shadow is
+// paid once per panel size, then every frame just blits the result.
+// (A live shadowBlur fill of a 1088x564 panel was the single most
+// expensive draw in the game.)
+// Dim the scene around a panel without paying for a full-screen alpha
+// fill under the panel itself (the panel is 95% opaque; the missing dim
+// beneath it is invisible, the saved pixels are not).
+function dimAround(ctx, x, y, w, h, alpha) {
+  ctx.fillStyle = `rgba(6,12,24,${alpha})`;
+  ctx.fillRect(0, 0, W, y);
+  ctx.fillRect(0, y + h, W, H - y - h);
+  ctx.fillRect(0, y, x, h);
+  ctx.fillRect(x + w, y, W - x - w, h);
+}
+
+const panelSprites = new Map();
 export function panel(ctx, x, y, w, h, alpha = 0.92) {
-  ctx.save();
-  ctx.shadowColor = 'rgba(2,8,18,0.55)';
-  ctx.shadowBlur = 26;
-  ctx.shadowOffsetY = 8;
-  roundRect(ctx, x, y, w, h, 18);
-  const grad = ctx.createLinearGradient(x, y, x, y + h);
-  grad.addColorStop(0, `rgba(24,38,58,${alpha})`);
-  grad.addColorStop(1, `rgba(13,24,40,${alpha})`);
-  ctx.fillStyle = grad;
-  ctx.fill();
-  ctx.shadowBlur = 0;
-  ctx.strokeStyle = 'rgba(255,205,120,0.4)';
-  ctx.lineWidth = 1.6;
-  ctx.stroke();
-  ctx.restore();
+  const key = `${w}|${h}|${alpha}`;
+  let sprite = panelSprites.get(key);
+  if (!sprite) {
+    const pad = 44; // room for blur 26 + offset 8 on every side
+    const canvas = makeCanvas(w + pad * 2, h + pad * 2);
+    const g = canvas.getContext('2d');
+    g.shadowColor = 'rgba(2,8,18,0.55)';
+    g.shadowBlur = 26;
+    g.shadowOffsetY = 8;
+    roundRect(g, pad, pad, w, h, 18);
+    const grad = g.createLinearGradient(pad, pad, pad, pad + h);
+    grad.addColorStop(0, `rgba(24,38,58,${alpha})`);
+    grad.addColorStop(1, `rgba(13,24,40,${alpha})`);
+    g.fillStyle = grad;
+    g.fill();
+    g.shadowBlur = 0;
+    g.shadowOffsetY = 0;
+    g.strokeStyle = 'rgba(255,205,120,0.4)';
+    g.lineWidth = 1.6;
+    g.stroke();
+    sprite = { canvas, pad };
+    if (panelSprites.size > 16) panelSprites.clear();
+    panelSprites.set(key, sprite);
+  }
+  ctx.drawImage(sprite.canvas, x - sprite.pad, y - sprite.pad);
 }
 
 export function drawButton(ctx, rect, label, opts = {}) {
@@ -92,10 +119,12 @@ export function hudButtons() {
 export function drawHUD(ctx, state, pal) {
   const btns = hudButtons();
   // Top bar: a translucent strip so the sky still breathes.
-  const bar = ctx.createLinearGradient(0, 0, 0, 64);
-  bar.addColorStop(0, 'rgba(8,16,30,0.78)');
-  bar.addColorStop(1, 'rgba(8,16,30,0)');
-  ctx.fillStyle = bar;
+  ctx.fillStyle = cachedGradient('hud-bar', () => {
+    const g = ctx.createLinearGradient(0, 0, 0, 64);
+    g.addColorStop(0, 'rgba(8,16,30,0.78)');
+    g.addColorStop(1, 'rgba(8,16,30,0)');
+    return g;
+  });
   ctx.fillRect(0, 0, W, 64);
   ctx.textBaseline = 'middle';
   // Coins, catch count, creel value — the day's worth, always visible.
@@ -131,20 +160,31 @@ export function drawHUD(ctx, state, pal) {
   if (state.toast && state.toast.until > state.time) drawToast(ctx, state);
 }
 
+// The coin is a sprite per radius: gradient, rim and the little 'c' baked in.
+const coinSprites = new Map();
 function drawCoin(ctx, x, y, r) {
-  const grad = ctx.createRadialGradient(x - r * 0.35, y - r * 0.35, r * 0.2, x, y, r);
-  grad.addColorStop(0, '#ffeeb0');
-  grad.addColorStop(1, '#e8a71c');
-  ctx.fillStyle = grad;
-  ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
-  ctx.strokeStyle = '#b87e10';
-  ctx.lineWidth = 1.6;
-  ctx.beginPath(); ctx.arc(x, y, r - 2.5, 0, Math.PI * 2); ctx.stroke();
-  ctx.fillStyle = '#8a5c08';
-  ctx.font = `700 ${r + 2}px ${SERIF}`;
-  ctx.textAlign = 'center';
-  ctx.fillText('c', x, y + 1);
-  ctx.textAlign = 'left';
+  let sprite = coinSprites.get(r);
+  if (!sprite) {
+    const pad = 2, half = r + pad;
+    const canvas = makeCanvas(half * 2, half * 2);
+    const g = canvas.getContext('2d');
+    const grad = g.createRadialGradient(half - r * 0.35, half - r * 0.35, r * 0.2, half, half, r);
+    grad.addColorStop(0, '#ffeeb0');
+    grad.addColorStop(1, '#e8a71c');
+    g.fillStyle = grad;
+    g.beginPath(); g.arc(half, half, r, 0, Math.PI * 2); g.fill();
+    g.strokeStyle = '#b87e10';
+    g.lineWidth = 1.6;
+    g.beginPath(); g.arc(half, half, r - 2.5, 0, Math.PI * 2); g.stroke();
+    g.fillStyle = '#8a5c08';
+    g.font = `700 ${r + 2}px ${SERIF}`;
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillText('c', half, half + 1);
+    sprite = { canvas, half };
+    coinSprites.set(r, sprite);
+  }
+  ctx.drawImage(sprite.canvas, x - sprite.half, y - sprite.half);
 }
 
 function drawFishIcon(ctx, x, y) {
@@ -286,11 +326,13 @@ export function drawBiteForecast(ctx, state) {
   roundRect(ctx, x + 16, y + 28, w - 32, 12, 6);
   ctx.fillStyle = 'rgba(255,255,255,0.12)';
   ctx.fill();
-  const grad = ctx.createLinearGradient(x, 0, x + w, 0);
-  grad.addColorStop(0, '#3fa7d6');
-  grad.addColorStop(0.7, '#7fe0a8');
-  grad.addColorStop(1, '#ffd94d');
-  ctx.fillStyle = grad;
+  ctx.fillStyle = cachedGradient(`forecast|${x}|${w}`, () => {
+    const g = ctx.createLinearGradient(x, 0, x + w, 0);
+    g.addColorStop(0, '#3fa7d6');
+    g.addColorStop(0.7, '#7fe0a8');
+    g.addColorStop(1, '#ffd94d');
+    return g;
+  });
   if (interest > 0.02) {
     roundRect(ctx, x + 16, y + 28, (w - 32) * interest, 12, 6);
     ctx.fill();
@@ -400,11 +442,13 @@ export function drawPowerMeter(ctx, power) {
   ctx.fillStyle = 'rgba(110,230,160,0.5)';
   ctx.fillRect(x + 3, y + h * (1 - 0.92), w - 6, h * 0.3);
   const fillH = h * Math.min(1, power);
-  const grad = ctx.createLinearGradient(0, y + h, 0, y);
-  grad.addColorStop(0, '#3fa7d6');
-  grad.addColorStop(0.65, '#ffd94d');
-  grad.addColorStop(1, '#e8543d');
-  ctx.fillStyle = grad;
+  ctx.fillStyle = cachedGradient(`power|${y}|${h}`, () => {
+    const g = ctx.createLinearGradient(0, y + h, 0, y);
+    g.addColorStop(0, '#3fa7d6');
+    g.addColorStop(0.65, '#ffd94d');
+    g.addColorStop(1, '#e8543d');
+    return g;
+  });
   roundRect(ctx, x + 3, y + h - fillH, w - 6, fillH, 7);
   ctx.fill();
   ctx.fillStyle = '#eaf2fa';
@@ -557,11 +601,15 @@ export function drawTitle(ctx, state, time) {
   ctx.font = `600 21px ${FONT}`;
   ctx.fillText('· THE NIGHT MARKET IS OPEN ·', cx, 128);
   ctx.font = `700 96px ${SERIF}`;
+  // Lantern-glow title without a live shadowBlur: a warm glow sprite
+  // behind, then the letters stacked in fading amber offsets.
+  drawGlow(ctx, cx, 196, 330, '232,161,61', 0.34, 92);
+  for (const [dx, dy, alpha] of [[0, 5, 0.20], [0, 3, 0.28], [0, 1.5, 0.36]]) {
+    ctx.fillStyle = `rgba(232,161,61,${alpha})`;
+    ctx.fillText('Lantern Tide', cx + dx, 224 + dy);
+  }
   ctx.fillStyle = '#fff6e0';
-  ctx.shadowColor = 'rgba(232,161,61,0.65)';
-  ctx.shadowBlur = 34;
   ctx.fillText('Lantern Tide', cx, 224);
-  ctx.shadowBlur = 0;
   ctx.font = `italic 600 26px ${SERIF}`;
   ctx.fillStyle = '#cfe6f5';
   ctx.fillText('Read the water. Bring home a story.', cx, 268);
@@ -599,11 +647,11 @@ export function drawCatchCard(ctx, state, time) {
   panel(ctx, x, y, w, h, 0.94);
   // The fish, large, swimming in its card.
   const swim = time * 5;
-  const glow = ctx.createRadialGradient(x + 212, y + 196, 10, x + 212, y + 196, 205);
-  glow.addColorStop(0, sp.rarity >= 4 ? 'rgba(255,217,122,0.34)' : 'rgba(127,212,232,0.22)');
-  glow.addColorStop(1, 'rgba(127,212,232,0)');
-  ctx.fillStyle = glow;
-  ctx.fillRect(x + 8, y + 8, 408, h - 16);
+  ctx.save();
+  ctx.beginPath(); ctx.rect(x + 8, y + 8, 408, h - 16); ctx.clip();
+  drawGlow(ctx, x + 212, y + 196, 205,
+    sp.rarity >= 4 ? '255,217,122' : '127,212,232', sp.rarity >= 4 ? 0.34 : 0.22);
+  ctx.restore();
   drawFish(ctx, sp, x + 226, y + 200 + Math.sin(time * 1.8) * 7, 248, 1, swim, 1, c.seed);
   // Text stack.
   const tx = x + 440;
@@ -694,9 +742,36 @@ export function shopButtons(state) {
   return btns;
 }
 
+// Shop/log fish are icons, not actors: the same species at the same size
+// swimming in place. Cache each as a sprite per quantised swim phase
+// (12 poses per stroke) instead of repainting pattern, clips and shading
+// for every icon every frame. The catch-card hero fish stays live.
+const fishIconSprites = new Map();
+function drawFishIconCached(ctx, sp, x, y, len, swim, seed, alpha = 1) {
+  const phase = ((Math.round(swim / (Math.PI * 2) * 12) % 12) + 12) % 12;
+  const key = `${sp.id}|${sp.pattern}|${sp.colors.back}|${len}|${phase}|${seed}`;
+  let sprite = fishIconSprites.get(key);
+  if (!sprite) {
+    const padX = Math.ceil(len * 0.95), padY = Math.ceil(len * 0.62);
+    const canvas = makeCanvas(padX * 2, padY * 2);
+    drawFish(canvas.getContext('2d'), sp, padX, padY, len, 1,
+      phase / 12 * Math.PI * 2, 1, seed);
+    sprite = { canvas, padX, padY };
+    if (fishIconSprites.size > 160) fishIconSprites.clear();
+    fishIconSprites.set(key, sprite);
+  }
+  if (alpha !== 1) {
+    const prev = ctx.globalAlpha;
+    ctx.globalAlpha = prev * alpha;
+    ctx.drawImage(sprite.canvas, x - sprite.padX, y - sprite.padY);
+    ctx.globalAlpha = prev;
+  } else {
+    ctx.drawImage(sprite.canvas, x - sprite.padX, y - sprite.padY);
+  }
+}
+
 export function drawShop(ctx, state, time) {
-  ctx.fillStyle = 'rgba(6,12,24,0.45)';
-  ctx.fillRect(0, 0, W, H);
+  dimAround(ctx, 96, 78, 1088, 564, 0.45);
   panel(ctx, 96, 78, 1088, 564, 0.95);
   ctx.textBaseline = 'middle';
   ctx.fillStyle = '#fff6e0';
@@ -791,7 +866,7 @@ export function drawShop(ctx, state, time) {
   state.creel.slice(0, 8).forEach((f, i) => {
     const fx = lx + 34 + (i % 4) * 74;
     const fy = 492 + Math.floor(i / 4) * 50;
-    drawFish(ctx, f.species, fx, fy, 58, 1, time * 4 + i * 1.7, 1, f.seed);
+    drawFishIconCached(ctx, f.species, fx, fy, 58, time * 4 + i * 1.7, f.seed);
   });
   const sell = byId['sell-all'];
   drawButton(ctx, sell, creelValue > 0 ? `Sell all for ${creelValue}c` : 'Creel is empty', {
@@ -803,8 +878,7 @@ export function drawShop(ctx, state, time) {
 }
 
 export function drawLog(ctx, state, time) {
-  ctx.fillStyle = 'rgba(6,12,24,0.45)';
-  ctx.fillRect(0, 0, W, H);
+  dimAround(ctx, 96, 78, 1088, 564, 0.45);
   panel(ctx, 96, 78, 1088, 564, 0.95);
   ctx.textBaseline = 'middle';
   ctx.fillStyle = '#fff6e0';
@@ -836,7 +910,7 @@ export function drawLog(ctx, state, time) {
     ctx.lineWidth = 1.2;
     ctx.stroke();
     if (entry) {
-      drawFish(ctx, sp, x + 123, y + 34, 128, 1, time * 4 + i, 1, i + 3);
+      drawFishIconCached(ctx, sp, x + 123, y + 34, 128, time * 4 + i, i + 3);
       ctx.fillStyle = '#eaf2fa';
       ctx.font = `700 16.5px ${FONT}`;
       ctx.textAlign = 'center';
@@ -848,8 +922,8 @@ export function drawLog(ctx, state, time) {
       ctx.textAlign = 'left';
     } else {
       // A silhouette and a hint: the log is a treasure map.
-      drawFish(ctx, { ...sp, pattern: 'none', colors: { back: '#22344c', belly: '#22344c', fin: '#22344c', mark: '#22344c' } },
-        x + 123, y + 34, 128, 1, time * 3 + i, 0.9, i + 3);
+      drawFishIconCached(ctx, { ...sp, pattern: 'none', colors: { back: '#22344c', belly: '#22344c', fin: '#22344c', mark: '#22344c' } },
+        x + 123, y + 34, 128, time * 3 + i, i + 3, 0.9);
       ctx.fillStyle = '#7e97ad';
       ctx.font = `700 16.5px ${FONT}`;
       ctx.textAlign = 'center';
@@ -866,8 +940,7 @@ export function drawLog(ctx, state, time) {
 }
 
 export function drawDayEnd(ctx, state) {
-  ctx.fillStyle = 'rgba(6,12,24,0.55)';
-  ctx.fillRect(0, 0, W, H);
+  dimAround(ctx, 340, 130, 600, 440, 0.55);
   panel(ctx, 340, 130, 600, 440, 0.96);
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';

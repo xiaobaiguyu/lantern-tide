@@ -64,6 +64,7 @@ Screenshot scenes: `?shot=cover|bite|catch|shop`.
 - `game/src/render.js` — sky, shore, water, pier, lanterns, weather of light
 - `game/src/angler.js` — the fisher, bending rod, line, bobber
 - `game/src/ui.js` — HUD, tension meter, catch card, log book, night market
+- `game/src/perf.js` — frame-budget toolbox: cached backdrop layers, glow/lantern/panel sprites, cached gradients (a frame creates ~0 gradients and never touches shadowBlur live)
 - `game/src/audio.js` — synthesised sound and music
 - `game/src/shots.js` — composed screenshot scenes
 - `main.ts` — hands `game/` + `screenshots/` to the grader with a dossier
