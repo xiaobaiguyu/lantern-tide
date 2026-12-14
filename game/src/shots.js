@@ -7,14 +7,14 @@ import { WATER_Y } from './render.js';
 function base(state) {
   state.frozen = true;
   state.day = 2;
-  state.coins = 284;
+  state.coins = 28400;
   state.totalCaught = 23;
   state.perfectHooks = 4;
   state.dayCaught = 7;
-  state.dayEarned = 196;
+  state.dayEarned = 11760;
   state.ownedBaits = ['worm', 'shrimp', 'glow'];
   state.upgrades = { rod: 1, line: 1, lantern: 2, creel: 1 };
-  state.quest = { text: 'Catch a ★★★+ fish', target: 1, reward: 70, kind: 'rare', progress: 0, done: false };
+  state.quest = { text: 'Catch a ★★★+ fish', target: 1, reward: 4200, kind: 'rare', progress: 0, done: false };
 }
 
 export function applyShot(state, name, { speciesById, toast }) {
@@ -23,12 +23,12 @@ export function applyShot(state, name, { speciesById, toast }) {
   const perch = speciesById('ember-perch');
   const bass = speciesById('shadow-bass');
   const eel = speciesById('lantern-eel');
-  const koi = speciesById('moon-koi');
+  const koi = speciesById('nile-perch');
   state.creel = [
-    { species: perch, kg: 0.42, value: 16, seed: 11 },
-    { species: bass, kg: 1.05, value: 48, seed: 12 },
-    { species: carp, kg: 1.64, value: 118, seed: 13 },
-    { species: eel, kg: 1.2, value: 214, seed: 14 },
+    { species: perch, kg: 0.42, value: 960, seed: 11 },
+    { species: bass, kg: 1.05, value: 2880, seed: 12 },
+    { species: carp, kg: 1.64, value: 7080, seed: 13 },
+    { species: eel, kg: 1.2, value: 12840, seed: 14 },
   ];
   state.log = {
     'pearl-minnow': { count: 4, bestKg: 0.19 },
@@ -43,6 +43,7 @@ export function applyShot(state, name, { speciesById, toast }) {
     // Dusk at the pier, a Golden Carp mid-fight: taut line, bent rod,
     // tension meter in the safe band, surge telegraph flashing.
     state.phase = 'fighting';
+    state.sceneIndex = 1; // Europe: iron tower over the Seine
     state.spotIndex = 1;
     state.baitIndex = 2;
     state.timeOfDay = 0.74;
@@ -59,6 +60,7 @@ export function applyShot(state, name, { speciesById, toast }) {
     // The real bite: bobber plunged, lantern-reflection silhouette glowing,
     // HOOK! ring counting down. Nibbles never look like this.
     state.phase = 'bite';
+    state.sceneIndex = 0; // Asia: pagoda bay
     state.spotIndex = 1;
     state.baitIndex = 2;
     state.timeOfDay = 0.8;
@@ -70,23 +72,25 @@ export function applyShot(state, name, { speciesById, toast }) {
     state.approacher = { sp: eel, x: 1010, y: WATER_Y + 150, len: 178, phase: 1.4 };
     state.toast = null;
   } else if (name === 'catch') {
-    // The Moon Koi, landed: keepsake card over a night pier.
+    // The Golden Nile Perch, landed: regional signature card, pyramids behind.
     state.phase = 'landed';
+    state.sceneIndex = 3; // Africa: pyramids at dusk
     state.spotIndex = 1;
     state.baitIndex = 2;
     state.timeOfDay = 0.88;
     state.dayCaught = 8;
-    state.quest = { text: 'Catch 2 fish after dusk', target: 2, reward: 60, kind: 'night', progress: 1, done: false };
+    state.quest = { text: 'Catch 2 fish after dusk', target: 2, reward: 3600, kind: 'night', progress: 1, done: false };
     state.lastCatch = {
-      species: koi, kg: 1.74, value: 612, seed: 77,
+      species: koi, kg: 1.74, value: 17280, seed: 77,
       isNewSpecies: true, isRecord: false, hookGrade: 'perfect',
     };
-    state.creel.push({ species: koi, kg: 1.74, value: 612, seed: 77 });
-    state.log['moon-koi'] = { count: 1, bestKg: 1.74 };
+    state.creel.push({ species: koi, kg: 1.74, value: 17280, seed: 77 });
+    state.log['nile-perch'] = { count: 1, bestKg: 1.74 };
     state.toast = null;
   } else if (name === 'shop') {
     // Night market: gear to buy on the left, today's ledger on the right.
     state.phase = 'shop';
+    state.sceneIndex = 2; // Americas: harbor lights
     state.returnPhase = 'aim';
     state.spotIndex = 1;
     state.baitIndex = 1;
