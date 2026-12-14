@@ -52,11 +52,16 @@ export function drawAngler(ctx, pose, pal, time) {
   ctx.strokeStyle = '#2c3550';
   ctx.lineWidth = 13;
   ctx.lineCap = 'round';
-  ctx.beginPath(); ctx.moveTo(hip.x, hip.y); ctx.lineTo(x - 15, feet - 4); ctx.stroke();
-  ctx.beginPath(); ctx.moveTo(hip.x, hip.y); ctx.lineTo(x + 24, feet - 4); ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(hip.x, hip.y); ctx.lineTo(x - 15, feet - 4);
+  ctx.moveTo(hip.x, hip.y); ctx.lineTo(x + 24, feet - 4);
+  ctx.stroke();
   ctx.fillStyle = '#1d2438';
-  ctx.beginPath(); ctx.ellipse(x - 17, feet - 2, 13, 5.5, 0, 0, Math.PI * 2); ctx.fill();
-  ctx.beginPath(); ctx.ellipse(x + 28, feet - 2, 13, 5.5, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath();
+  ctx.ellipse(x - 17, feet - 2, 13, 5.5, 0, 0, Math.PI * 2);
+  ctx.moveTo(x + 41, feet - 2);
+  ctx.ellipse(x + 28, feet - 2, 13, 5.5, 0, 0, Math.PI * 2);
+  ctx.fill();
 
   // Teal coat with a sash, flaring a little in the evening breeze.
   // The coat gradient's geometry barely moves (breathing), so it is cached
@@ -125,14 +130,15 @@ export function drawAngler(ctx, pose, pal, time) {
   ctx.beginPath();
   ctx.moveTo(shoulder.x - 4, shoulder.y + 6);
   ctx.quadraticCurveTo((shoulder.x + grip.x) / 2, (shoulder.y + grip.y) / 2 + 14, grip.x, grip.y);
-  ctx.stroke();
-  ctx.beginPath();
   ctx.moveTo(shoulder.x + 8, shoulder.y + 8);
   ctx.quadraticCurveTo((shoulder.x + grip2.x) / 2 + 4, (shoulder.y + grip2.y) / 2 + 16, grip2.x, grip2.y);
   ctx.stroke();
   ctx.fillStyle = '#f2c49b';
-  ctx.beginPath(); ctx.arc(grip.x, grip.y, 6, 0, Math.PI * 2); ctx.fill();
-  ctx.beginPath(); ctx.arc(grip2.x, grip2.y, 6, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath();
+  ctx.arc(grip.x, grip.y, 6, 0, Math.PI * 2);
+  ctx.moveTo(grip2.x + 6, grip2.y);
+  ctx.arc(grip2.x, grip2.y, 6, 0, Math.PI * 2);
+  ctx.fill();
 
   drawRod(ctx, shoulder, tip, angle, pose);
   return { tip, grip };
@@ -169,11 +175,14 @@ function drawRod(ctx, shoulder, tip, angle, pose) {
   // Guide rings along the blank.
   ctx.strokeStyle = 'rgba(220,228,238,0.85)';
   ctx.lineWidth = 1.6;
+  ctx.beginPath();
   for (const f of [0.42, 0.62, 0.8, 0.94]) {
     const gx = shoulder.x + (tip.x - shoulder.x) * f;
     const gy = shoulder.y + (tip.y - shoulder.y) * f + Math.sin(f * Math.PI) * bend * 12;
-    ctx.beginPath(); ctx.arc(gx, gy + 4, 3.4, 0, Math.PI * 2); ctx.stroke();
+    ctx.moveTo(gx + 3.4, gy + 4);
+    ctx.arc(gx, gy + 4, 3.4, 0, Math.PI * 2);
   }
+  ctx.stroke();
   // Reel under the grip, spool spinning while you crank.
   const rx = shoulder.x + Math.cos(angle) * 56;
   const ry = shoulder.y + Math.sin(angle) * 56 + 13 + bend * 9;

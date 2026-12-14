@@ -21,7 +21,10 @@ import { initAudio, sfx, setLineTension, tickMusic } from './audio.js';
 import { applyShot } from './shots.js';
 
 const canvas = document.getElementById('game');
-const ctx = canvas.getContext('2d');
+// The backdrop paints every pixel of the playfield and the letterbox
+// margins are filled explicitly, so the canvas never needs alpha:
+// an opaque canvas skips the compositor blend with the page.
+const ctx = canvas.getContext('2d', { alpha: false });
 const statusEl = document.getElementById('status');
 
 const params = new URLSearchParams(location.search);
@@ -829,7 +832,9 @@ function draw() {
   ctx.restore();
 
   if (state.phase !== 'title') drawHUD(ctx, state, pal);
-  if (['aim', 'charging', 'waiting', 'bite', 'fighting'].includes(state.phase)) {
+  if (state.phase === 'aim' || state.phase === 'charging'
+    || state.phase === 'waiting' || state.phase === 'bite'
+    || state.phase === 'fighting') {
     drawDepthRuler(ctx, state);
   }
   if (state.phase === 'waiting' || state.phase === 'bite') drawBiteForecast(ctx, state);

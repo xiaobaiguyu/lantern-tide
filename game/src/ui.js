@@ -105,15 +105,18 @@ export function drawButton(ctx, rect, label, opts = {}) {
   ctx.textAlign = 'left';
 }
 
-// Clickable regions, recomputed identically by drawing and by input handling.
+// Clickable regions, shared identically by drawing and input handling.
+// The geometry never changes, so build it once instead of allocating a
+// fresh set of rects every frame (callers only read them).
+const HUD_BUTTONS = {
+  spots: SPOTS.map((s, i) => ({ id: 'spot-' + s.id, x: 452 + i * 158, y: 12, w: 150, h: 38 })),
+  bait: { id: 'bait', x: 936, y: 12, w: 150, h: 38 },
+  scene: { id: 'scene', x: 24, y: 176, w: 196, h: 38 },
+  shop: { id: 'shop', x: 1094, y: 12, w: 82, h: 38 },
+  log: { id: 'log', x: 1184, y: 12, w: 82, h: 38 },
+};
 export function hudButtons() {
-  return {
-    spots: SPOTS.map((s, i) => ({ id: 'spot-' + s.id, x: 452 + i * 158, y: 12, w: 150, h: 38 })),
-    bait: { id: 'bait', x: 936, y: 12, w: 150, h: 38 },
-    scene: { id: 'scene', x: 24, y: 176, w: 196, h: 38 },
-    shop: { id: 'shop', x: 1094, y: 12, w: 82, h: 38 },
-    log: { id: 'log', x: 1184, y: 12, w: 82, h: 38 },
-  };
+  return HUD_BUTTONS;
 }
 
 export function drawHUD(ctx, state, pal) {
@@ -397,7 +400,7 @@ export function drawDepthRuler(ctx, state) {
 function drawToast(ctx, state) {
   const text = state.toast.text;
   ctx.font = `700 21px ${FONT}`;
-  const w = ctx.measureText(text).width + 44;
+  const w = measureCached(ctx, text) + 44;
   const x = (W - w) / 2, y = 128;
   roundRect(ctx, x, y, w, 44, 22);
   ctx.fillStyle = 'rgba(10,20,36,0.82)';
@@ -414,7 +417,7 @@ function drawToast(ctx, state) {
 export function drawHint(ctx, text) {
   if (!text) return;
   ctx.font = `600 18px ${FONT}`;
-  const w = ctx.measureText(text).width + 40;
+  const w = measureCached(ctx, text) + 40;
   const x = (W - w) / 2, y = H - 52;
   roundRect(ctx, x, y, w, 38, 19);
   ctx.fillStyle = 'rgba(8,16,30,0.72)';
@@ -699,9 +702,24 @@ export function drawCatchCard(ctx, state, time) {
   ctx.restore();
 }
 
+// Text measurement is layout work; badge widths and wrapped lines are
+// pure functions of (font, text, width), so cache them instead of
+// re-measuring the same strings every frame.
+const measureCache = new Map();
+function measureCached(ctx, text) {
+  const key = `${ctx.font}|${text}`;
+  let w = measureCache.get(key);
+  if (w === undefined) {
+    w = ctx.measureText(text).width;
+    if (measureCache.size > 128) measureCache.clear();
+    measureCache.set(key, w);
+  }
+  return w;
+}
+
 function badge(ctx, x, y, text, color) {
   ctx.font = `700 16px ${FONT}`;
-  const w = ctx.measureText(text).width + 26;
+  const w = measureCached(ctx, text) + 26;
   roundRect(ctx, x, y - 15, w, 30, 15);
   ctx.fillStyle = color;
   ctx.fill();
@@ -711,23 +729,34 @@ function badge(ctx, x, y, text, color) {
   ctx.textAlign = 'left';
 }
 
+const wrapCache = new Map();
 export function wrapText(ctx, text, x, y, maxWidth, lineHeight) {
-  const words = text.split(' ');
-  let line = '';
-  let yy = y;
-  for (const word of words) {
-    const test = line ? line + ' ' + word : word;
-    if (ctx.measureText(test).width > maxWidth && line) {
-      ctx.fillText(line, x, yy);
-      line = word;
-      yy += lineHeight;
-    } else line = test;
+  const key = `${ctx.font}|${maxWidth}|${text}`;
+  let lines = wrapCache.get(key);
+  if (!lines) {
+    lines = [];
+    let line = '';
+    for (const word of text.split(' ')) {
+      const test = line ? line + ' ' + word : word;
+      if (measureCached(ctx, test) > maxWidth && line) {
+        lines.push(line);
+        line = word;
+      } else line = test;
+    }
+    if (line) lines.push(line);
+    if (wrapCache.size > 64) wrapCache.clear();
+    wrapCache.set(key, lines);
   }
-  if (line) ctx.fillText(line, x, yy);
-  return yy;
+  let yy = y;
+  for (const line of lines) {
+    ctx.fillText(line, x, yy);
+    yy += lineHeight;
+  }
+  return lines.length ? yy - lineHeight : y;
 }
 
-export function shopButtons(state) {
+// Shop geometry is fixed too; one shared set of rects, read-only.
+const SHOP_BUTTONS = (() => {
   const btns = [];
   UPGRADES.forEach((up, i) => {
     btns.push({ id: 'buy-' + up.id, x: 612, y: 192 + i * 70, w: 128, h: 42 });
@@ -738,8 +767,12 @@ export function shopButtons(state) {
   });
   btns.push({ id: 'sell-all', x: 828, y: 404, w: 300, h: 54 });
   btns.push({ id: 'close-shop', x: 1128, y: 96, w: 44, h: 44 });
-  void state;
   return btns;
+})();
+const SHOP_BUTTONS_BY_ID = Object.fromEntries(SHOP_BUTTONS.map((b) => [b.id, b]));
+export function shopButtons(state) {
+  void state;
+  return SHOP_BUTTONS;
 }
 
 // Shop/log fish are icons, not actors: the same species at the same size
@@ -784,8 +817,7 @@ export function drawShop(ctx, state, time) {
   ctx.fillStyle = '#ffd97a';
   ctx.font = `700 27px ${FONT}`;
   ctx.fillText(String(state.coins), 1032, 125);
-  const btns = shopButtons(state);
-  const byId = Object.fromEntries(btns.map((b) => [b.id, b]));
+  const byId = SHOP_BUTTONS_BY_ID;
   drawButton(ctx, byId['close-shop'], '✕', { fontSize: 20 });
   // Left column: gear.
   const rows = [
@@ -807,7 +839,7 @@ export function drawShop(ctx, state, time) {
       ctx.font = `700 21px ${FONT}`;
       const tierName = up.tiers ? up.tiers[level].name : up.name;
       ctx.fillText(tierName, 164, y + 10);
-      const nameW = ctx.measureText(tierName).width;
+      const nameW = measureCached(ctx, tierName);
       ctx.fillStyle = '#ffd97a';
       ctx.font = `700 16px ${FONT}`;
       ctx.fillText('●'.repeat(level) + '○'.repeat(up.max - level), 178 + nameW, y + 10);

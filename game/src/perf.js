@@ -3,10 +3,15 @@
 // pixels instead of allocating paint objects. Everything here is a pure
 // cache: same colours, same shapes, built once and blitted after.
 
-export function makeCanvas(w, h) {
+export function makeCanvas(w, h, opaque = false) {
   const c = document.createElement('canvas');
   c.width = Math.max(1, Math.round(w));
   c.height = Math.max(1, Math.round(h));
+  // An opaque layer (sky gradient, water body) blits as a plain copy
+  // instead of an alpha blend over every pixel it covers — at 1280x720
+  // that is most of a megapixel per layer per frame saved from blending.
+  // The context must be requested before first use, so warm it up here.
+  if (opaque) c.getContext('2d', { alpha: false });
   return c;
 }
 
@@ -68,13 +73,13 @@ let layerScale = 1;
 export function setLayerScale(scale) {
   if (scale > 0) layerScale = scale;
 }
-export function drawLayer(ctx, name, key, w, h, paint, dx = 0, dy = 0, destW = w, destH = h) {
+export function drawLayer(ctx, name, key, w, h, paint, dx = 0, dy = 0, destW = w, destH = h, opaque = false) {
   const pw = Math.round(w * layerScale), ph = Math.round(h * layerScale);
   const fullKey = `${key}|@${layerScale}`;
   let layer = layers.get(name);
   if (!layer || layer.key !== fullKey || layer.canvas.width !== pw || layer.canvas.height !== ph) {
     const canvas = layer && layer.canvas.width === pw && layer.canvas.height === ph
-      ? layer.canvas : makeCanvas(pw, ph);
+      ? layer.canvas : makeCanvas(pw, ph, opaque);
     const g = canvas.getContext('2d');
     g.setTransform(1, 0, 0, 1, 0, 0);
     g.clearRect(0, 0, pw, ph);
@@ -85,6 +90,21 @@ export function drawLayer(ctx, name, key, w, h, paint, dx = 0, dy = 0, destW = w
   }
   ctx.drawImage(layer.canvas, dx, dy, destW, destH);
   return layer.canvas;
+}
+
+// --- Reusable style buckets -------------------------------------------------
+// Batched drawing groups hundreds of tiny shapes by quantised style
+// (alpha, line width, colour). A fresh Map with string keys and fresh
+// segment arrays every frame is pure allocation churn; instead each
+// batch site owns a fixed set of number arrays, cleared by length and
+// refilled. After warmup a frame allocates nothing here.
+export function makeBuckets(count) {
+  const buckets = [];
+  for (let i = 0; i < count; i++) buckets.push([]);
+  return buckets;
+}
+export function clearBuckets(buckets) {
+  for (let i = 0; i < buckets.length; i++) buckets[i].length = 0;
 }
 
 // Quantise a 0..1 value into coarse buckets for cache keys: the palette

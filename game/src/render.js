@@ -10,7 +10,7 @@
 // per frame. Glows are sprites, lanterns are sprites, and the hundreds of
 // tiny strokes (glitter, reflections) are batched by style bucket.
 
-import { bucket, cachedGradient, drawGlow, drawLayer, makeCanvas } from './perf.js';
+import { bucket, cachedGradient, clearBuckets, drawGlow, drawLayer, makeBuckets, makeCanvas } from './perf.js';
 
 export const W = 1280;
 export const H = 720;
@@ -65,6 +65,54 @@ function hash(n) {
   return x - Math.floor(x);
 }
 
+// The living scenery is seeded by hash() of fixed indices, so every
+// star, sparkle, reflection dash and mote has the same layout constants
+// every frame. They are computed once here instead of re-running
+// hundreds of sin() hashes per frame; the values are identical, only
+// the per-frame arithmetic (sin for twinkle/sway) remains.
+const STAR_X = [], STAR_Y = [], STAR_S = [];
+for (let i = 0; i < 110; i++) {
+  STAR_X.push(hash(i * 3) * W);
+  STAR_Y.push(hash(i * 7) * WATER_Y * 0.72);
+  STAR_S.push(i % 9 === 0 ? 2.4 : 1.4);
+}
+const GLIT_DEPTH = [], GLIT_X0 = [], GLIT_LEN = [];
+for (let i = 0; i < 110; i++) {
+  const depthT = hash(i * 3);
+  GLIT_DEPTH.push(depthT);
+  GLIT_X0.push(hash(i * 11) * W);
+  GLIT_LEN.push(6 + depthT * 30 * (0.5 + hash(i * 5)));
+}
+// Reflection dash jitter, indexed [string][lantern][segment].
+const REFL_YJ = [], REFL_HALF = [];
+for (let s = 0; s < 2; s++) {
+  REFL_YJ.push([]); REFL_HALF.push([]);
+  for (let i = 1; i < 9; i++) {
+    const yj = [], half = [];
+    for (let k = 0; k < 11; k++) {
+      yj.push(hash(i * 31 + k * 7 + s) * 5);
+      half.push(0.55 + hash(i * 17 + k * 3) * 0.7);
+    }
+    REFL_YJ[s].push(yj); REFL_HALF[s].push(half);
+  }
+}
+const MOTE_X = [], MOTE_Y = [];
+for (let i = 0; i < 26; i++) {
+  MOTE_X.push(hash(i * 21) * W);
+  MOTE_Y.push(150 + hash(i * 27) * 190);
+}
+const CLOUD_X = [], CLOUD_Y = [], CLOUD_S = [];
+for (let i = 0; i < 6; i++) {
+  CLOUD_X.push(hash(i * 13) * (W + 420));
+  CLOUD_Y.push(44 + hash(i * 17) * 130);
+  CLOUD_S.push(0.7 + hash(i * 19) * 0.9);
+}
+// Reusable style buckets for the batched scenery (see perf.js).
+const starBuckets = makeBuckets(10); // alpha steps of 1/12, max ~0.75
+const glitterBuckets = makeBuckets(40); // 10 alpha steps x 4 line widths
+const reflectionBuckets = makeBuckets(128); // 2 colours x 16 alpha x 4 widths
+const moteBuckets = makeBuckets(64); // alpha steps of 1/32, cores + halos
+
 // The still sky: one gradient, painted into the backdrop layer.
 function paintSkyBase(ctx, pal) {
   const grad = ctx.createLinearGradient(0, 0, 0, WATER_Y);
@@ -78,23 +126,22 @@ function paintSkyBase(ctx, pal) {
 // The living sky, drawn per frame over the backdrop: twinkling stars,
 // the sun/moon on its arc, drifting clouds, birds.
 export function drawSkyLife(ctx, pal, timeOfDay, time) {
-  // Stars fade in with the dark, batched by quantised twinkle alpha.
+  // Stars fade in with the dark, batched by quantised twinkle alpha
+  // into reusable buckets (bucket index = alpha * 12).
   if (pal.dark > 0.15) {
-    const batches = new Map();
+    clearBuckets(starBuckets);
     for (let i = 0; i < 110; i++) {
-      const x = hash(i * 3) * W;
-      const y = hash(i * 7) * WATER_Y * 0.72;
       const tw = 0.5 + 0.5 * Math.sin(time * 2 + i * 1.7);
-      const alpha = Math.round((pal.dark - 0.1) * tw * 12) / 12;
-      if (alpha <= 0.02) continue;
-      let rects = batches.get(alpha);
-      if (!rects) { rects = []; batches.set(alpha, rects); }
-      rects.push([x, y, i % 9 === 0 ? 2.4 : 1.4]);
+      const idx = Math.round((pal.dark - 0.1) * tw * 12);
+      if (idx <= 0) continue;
+      starBuckets[idx].push(STAR_X[i], STAR_Y[i], STAR_S[i]);
     }
-    for (const [alpha, rects] of batches) {
-      ctx.fillStyle = `rgba(255,250,230,${alpha})`;
+    for (let idx = 1; idx < starBuckets.length; idx++) {
+      const rects = starBuckets[idx];
+      if (!rects.length) continue;
+      ctx.fillStyle = `rgba(255,250,230,${idx / 12})`;
       ctx.beginPath();
-      for (const [x, y, s] of rects) ctx.rect(x, y, s, s);
+      for (let j = 0; j < rects.length; j += 3) ctx.rect(rects[j], rects[j + 1], rects[j + 2], rects[j + 2]);
       ctx.fill();
     }
   }
@@ -115,9 +162,9 @@ export function drawSkyLife(ctx, pal, timeOfDay, time) {
   ctx.fillStyle = pal.dark > 0.55 ? 'rgba(34,46,78,0.5)'
     : pal.dark > 0.18 ? 'rgba(244,170,150,0.55)' : 'rgba(255,255,255,0.75)';
   for (let i = 0; i < 6; i++) {
-    const cx = ((hash(i * 13) * (W + 420) + time * (5 + i * 1.6)) % (W + 420)) - 210;
-    const cy = 44 + hash(i * 17) * 130;
-    const s = 0.7 + hash(i * 19) * 0.9;
+    const cx = ((CLOUD_X[i] + time * (5 + i * 1.6)) % (W + 420)) - 210;
+    const cy = CLOUD_Y[i];
+    const s = CLOUD_S[i];
     ctx.beginPath();
     ctx.ellipse(cx, cy, 74 * s, 17 * s, 0, 0, Math.PI * 2);
     ctx.ellipse(cx - 42 * s, cy + 6 * s, 48 * s, 13 * s, 0, 0, Math.PI * 2);
@@ -410,9 +457,10 @@ function paintWaterBase(ctx, pal, spot) {
 // Each layer repaints only when the time-of-day bucket, scene or spot
 // changes, and each is only as tall as the painting it holds.
 export function drawSkyBase(ctx, pal) {
+  // Fully opaque gradient: blit as a copy, not a blend.
   drawLayer(ctx, 'sky', `${pal.bucket}`, W, WATER_Y + 2, (g) => {
     paintSkyBase(g, pal);
-  });
+  }, 0, 0, W, WATER_Y + 2, true);
 }
 
 export function drawShoreAndWater(ctx, pal, spot, sceneId) {
@@ -424,35 +472,33 @@ export function drawShoreAndWater(ctx, pal, spot, sceneId) {
   drawLayer(ctx, 'waterbase', `${pal.bucket}|${spot.id}`, W, H - WATER_Y, (g) => {
     g.translate(0, -WATER_Y);
     paintWaterBase(g, pal, spot);
-  }, 0, WATER_Y);
+  }, 0, WATER_Y, W, H - WATER_Y, true);
 }
 
 export function drawWaterLife(ctx, pal, spot, time) {
   // Sun / moon glitter, layered by depth: far sparkles are short, fine and
   // slow; near ones stretch longer and drift faster, so the surface reads
   // as a plane receding to the far shore instead of a flat band.
-  ctx.save();
-  ctx.beginPath(); ctx.rect(0, WATER_Y, W, 64); ctx.clip();
-  // Batched by quantised alpha + line width: ~110 sparkles, a handful of strokes.
-  const glitter = new Map();
+  // No clip: every sparkle's y already sits in the surface strip, and
+  // strokes running past the right edge are cut by the canvas itself,
+  // exactly as the old clip cut them. Batched by quantised alpha +
+  // line width into reusable buckets: ~110 sparkles, a handful of strokes.
+  clearBuckets(glitterBuckets);
   for (let i = 0; i < 110; i++) {
-    const depthT = hash(i * 3); // 0 far .. 1 near
+    const depthT = GLIT_DEPTH[i]; // 0 far .. 1 near
     const y = WATER_Y + 3 + depthT * 56;
     const drift = time * (3 + depthT * 15) * (i % 2 ? 1 : -0.6);
-    const x = ((hash(i * 11) * W + drift + Math.sin(time * 1.3 + i) * 10) % W + W) % W;
-    const len = 6 + depthT * 30 * (0.5 + hash(i * 5));
+    const x = ((GLIT_X0[i] + drift + Math.sin(time * 1.3 + i) * 10) % W + W) % W;
     const twinkle = 0.55 + 0.45 * Math.sin(time * (1.6 + depthT * 2) + i * 2.3);
-    const alpha = Math.round((0.05 + depthT * 0.16) * twinkle * 40) / 40;
-    const width = Math.round((1 + depthT * 1.3) * 2) / 2;
-    const key = `${alpha}|${width}`;
-    let segs = glitter.get(key);
-    if (!segs) { segs = []; glitter.set(key, segs); }
-    segs.push(x, y, x + len);
+    const alphaIdx = Math.round((0.05 + depthT * 0.16) * twinkle * 40);
+    const widthIdx = Math.round((1 + depthT * 1.3) * 2) - 2; // widths 1..2.5
+    glitterBuckets[alphaIdx * 4 + widthIdx].push(x, y, x + GLIT_LEN[i]);
   }
-  for (const [key, segs] of glitter) {
-    const [alpha, width] = key.split('|');
-    ctx.strokeStyle = `rgba(255,240,200,${alpha})`;
-    ctx.lineWidth = Number(width);
+  for (let b = 0; b < glitterBuckets.length; b++) {
+    const segs = glitterBuckets[b];
+    if (!segs.length) continue;
+    ctx.strokeStyle = `rgba(255,240,200,${Math.floor(b / 4) / 40})`;
+    ctx.lineWidth = (b % 4) / 2 + 1;
     ctx.beginPath();
     for (let i = 0; i < segs.length; i += 3) {
       ctx.moveTo(segs[i], segs[i + 1]);
@@ -460,10 +506,15 @@ export function drawWaterLife(ctx, pal, spot, time) {
     }
     ctx.stroke();
   }
-  // Two broad, barely-there light bands break up the flat gradient.
+  // Broad, barely-there light bands break up the flat gradient. Only
+  // the slice inside the surface strip was ever visible (the old clip
+  // cut the rest, two bands entirely), so paint exactly that slice.
   // Position quantised to 4px so each band gradient is a cached object.
   for (let i = 0; i < 3; i++) {
     const by = Math.round((WATER_Y + 70 + i * 96 + Math.sin(time * 0.35 + i * 2.1) * 9) / 4) * 4;
+    const top = Math.max(WATER_Y, by - 26);
+    const bottom = Math.min(WATER_Y + 64, by + 26);
+    if (bottom <= top) continue;
     const alpha = Math.round(0.045 * (1 - pal.dark * 0.7) * 200) / 200;
     ctx.fillStyle = cachedGradient(`band|${by}|${alpha}`, () => {
       const g = ctx.createLinearGradient(0, by - 26, 0, by + 26);
@@ -472,9 +523,8 @@ export function drawWaterLife(ctx, pal, spot, time) {
       g.addColorStop(1, 'rgba(190,228,255,0)');
       return g;
     });
-    ctx.fillRect(0, by - 26, W, 52);
+    ctx.fillRect(0, top, W, bottom - top);
   }
-  ctx.restore();
   // Light rays slanting into the depths (day and dusk).
   if (pal.dark < 0.65) {
     ctx.save();
@@ -501,32 +551,55 @@ export function drawWaterLife(ctx, pal, spot, time) {
   drawWeed(ctx, pal, spot, time, WATER_Y + 120 + spot.depth * 250);
 }
 
-function drawWeed(ctx, pal, spot, time, bedY) {
+// Weed layout per spot is fixed; cache the hash-derived geometry so a
+// frame only pays for the sway.
+const weedLayouts = new Map();
+function weedLayout(spot) {
+  let layout = weedLayouts.get(spot.id);
+  if (layout) return layout;
   const clumps = spot.id === 'reeds' ? 26 : spot.id === 'pier' ? 14 : 8;
+  layout = [];
+  for (let i = 0; i < clumps; i++) {
+    const blades = [];
+    for (let b = 0; b < 4; b++) blades.push(44 + hash(i * 43 + b) * 66);
+    layout.push({
+      x: 360 + hash(i * 37 + spot.depth * 60) * 900,
+      baseOff: 34 + hash(i * 41) * 54,
+      blades,
+    });
+  }
+  weedLayouts.set(spot.id, layout);
+  return layout;
+}
+
+function drawWeed(ctx, pal, spot, time, bedY) {
+  const layout = weedLayout(spot);
   ctx.strokeStyle = mix('#2e7d5b', '#0f2c2c', pal.dark);
   ctx.lineCap = 'round';
   // One batched path per blade width (4 strokes instead of up to 104).
   for (let b = 0; b < 4; b++) {
     ctx.lineWidth = 3.4 - b * 0.5;
     ctx.beginPath();
-    for (let i = 0; i < clumps; i++) {
-      const x = 360 + hash(i * 37 + spot.depth * 60) * 900;
-      const base = bedY + 34 + hash(i * 41) * 54;
-      const hgt = 44 + hash(i * 43 + b) * 66;
+    for (let i = 0; i < layout.length; i++) {
+      const clump = layout[i];
+      const base = bedY + clump.baseOff;
+      const hgt = clump.blades[b];
       const sway = Math.sin(time * 1.1 + i + b * 1.4) * 9;
-      ctx.moveTo(x + b * 6 - 9, base);
-      ctx.quadraticCurveTo(x + b * 6 - 9 + sway * 0.4, base - hgt * 0.6, x + b * 6 - 9 + sway, base - hgt);
+      ctx.moveTo(clump.x + b * 6 - 9, base);
+      ctx.quadraticCurveTo(clump.x + b * 6 - 9 + sway * 0.4, base - hgt * 0.6, clump.x + b * 6 - 9 + sway, base - hgt);
     }
     ctx.stroke();
   }
 }
 
 // Surface line with a living wave; ripples are drawn by the caller.
+// 32px steps (a divisor of the width) track the ~140px wave to
+// within half a pixel, half the segments of the old 16px walk.
 export function drawSurface(ctx, pal, time) {
   ctx.strokeStyle = `rgba(235,250,255,${0.55 - pal.dark * 0.25})`;
   ctx.lineWidth = 2.2;
   ctx.beginPath();
-  for (let x = 0; x <= W; x += 16) {
+  for (let x = 0; x <= W; x += 32) {
     const y = WATER_Y + Math.sin(x * 0.045 + time * 2.1) * 1.7 + Math.sin(x * 0.013 - time * 1.2) * 1.4;
     if (x === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
   }
@@ -534,7 +607,7 @@ export function drawSurface(ctx, pal, time) {
   ctx.strokeStyle = `rgba(200,235,250,${0.20 - pal.dark * 0.08})`;
   ctx.lineWidth = 5;
   ctx.beginPath();
-  for (let x = 0; x <= W; x += 16) {
+  for (let x = 0; x <= W; x += 32) {
     const y = WATER_Y + 5 + Math.sin(x * 0.04 + time * 1.7 + 2) * 1.8;
     if (x === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
   }
@@ -704,11 +777,11 @@ export function drawLanternReflections(ctx, pal, spotId, time, lanternLevel) {
   const lit = 0.25 + pal.dark * 0.75;
   if (lit < 0.38) return; // daylight: reflections wash out
   const strings = spotId === 'pier' ? 2 : 1;
-  ctx.save();
-  ctx.beginPath(); ctx.rect(0, WATER_Y + 2, W, 150); ctx.clip();
+  // No clip: every dash lands inside the old clip strip by construction.
   ctx.globalCompositeOperation = 'lighter';
-  // Batched by colour + quantised alpha/width: ~150 dashes, few strokes.
-  const batches = new Map();
+  // Batched by colour + quantised alpha/width into reusable buckets:
+  // ~150 dashes, few strokes, no per-frame Map or string keys.
+  clearBuckets(reflectionBuckets);
   for (let s = 0; s < strings; s++) {
     const x0 = -10, x1 = 470 + s * 190;
     const count = 7 + s * 2;
@@ -717,29 +790,29 @@ export function drawLanternReflections(ctx, pal, spotId, time, lanternLevel) {
       const lx = (1 - t) * (1 - t) * x0 + 2 * (1 - t) * t * ((x0 + x1) / 2) + t * t * x1;
       const sway = Math.sin(time * 1.6 + i * 1.3 + s * 4) * 3;
       const cx = lx + sway + 42; // light spills a little toward open water
-      const warm = i % 3 === 1 ? '255,176,84' : '255,150,76';
+      const warmIdx = i % 3 === 1 ? 1 : 0;
       const segs = 11;
       for (let k = 0; k < segs; k++) {
         const d = k / segs; // 0 at surface .. 1 deep in the column
-        const y = WATER_Y + 6 + d * d * 132 + hash(i * 31 + k * 7 + s) * 5;
+        const y = WATER_Y + 6 + d * d * 132 + REFL_YJ[s][i - 1][k];
         const wob = Math.sin(time * (1.9 + d) + i * 2.1 + k * 1.35) * (2 + d * 5);
-        const half = (15 - d * 8) * (0.55 + hash(i * 17 + k * 3) * 0.7)
+        const half = (15 - d * 8) * REFL_HALF[s][i - 1][k]
           * (0.8 + lanternLevel * 0.12);
         const flicker = 0.6 + 0.4 * Math.sin(time * 3.1 + i * 3.7 + k * 2.2);
-        const alpha = Math.round(lit * 0.44 * (1 - d) * (1 - d) * flicker * 32) / 32;
-        if (alpha < 0.012) continue;
-        const width = Math.round((1.6 + d * 1.6) * 2) / 2;
-        const key = `${warm}|${alpha}|${width}`;
-        let dashes = batches.get(key);
-        if (!dashes) { dashes = []; batches.set(key, dashes); }
-        dashes.push(cx + wob - half, y, cx + wob + half);
+        const alphaIdx = Math.round(lit * 0.44 * (1 - d) * (1 - d) * flicker * 32);
+        if (alphaIdx < 1) continue;
+        const widthIdx = Math.round((1.6 + d * 1.6) * 2) - 3; // widths 1.5..3
+        reflectionBuckets[(warmIdx * 16 + alphaIdx) * 4 + widthIdx]
+          .push(cx + wob - half, y, cx + wob + half);
       }
     }
   }
-  for (const [key, segs] of batches) {
-    const [warm, alpha, width] = key.split('|');
-    ctx.strokeStyle = `rgba(${warm},${alpha})`;
-    ctx.lineWidth = Number(width);
+  for (let b = 0; b < reflectionBuckets.length; b++) {
+    const segs = reflectionBuckets[b];
+    if (!segs.length) continue;
+    const warm = b >= 64 ? '255,176,84' : '255,150,76';
+    ctx.strokeStyle = `rgba(${warm},${Math.floor((b % 64) / 4) / 32})`;
+    ctx.lineWidth = (b % 4) / 2 + 1.5;
     ctx.beginPath();
     for (let i = 0; i < segs.length; i += 3) {
       ctx.moveTo(segs[i], segs[i + 1]);
@@ -747,7 +820,7 @@ export function drawLanternReflections(ctx, pal, spotId, time, lanternLevel) {
     }
     ctx.stroke();
   }
-  ctx.restore();
+  ctx.globalCompositeOperation = 'source-over';
 }
 
 // Reeds at the shallows, buoys in the channel: the spot reads at a glance.
@@ -832,32 +905,67 @@ export function drawSpotDressing(ctx, pal, spotId, time) {
   }
 }
 
-// Fireflies over the water at night; pollen motes by day.
+// Fireflies over the water at night; pollen motes by day. Batched by
+// quantised pulse alpha (1/32 steps, invisible) into reusable buckets:
+// one fill per bucket instead of two fills and two style strings a mote.
 export function drawMotes(ctx, pal, time) {
   const night = pal.dark > 0.45;
+  clearBuckets(moteBuckets);
   for (let i = 0; i < 26; i++) {
-    const x = (hash(i * 21) * W + Math.sin(time * 0.4 + i * 2.3) * 30 + W) % W;
-    const y = 150 + hash(i * 27) * 190 + Math.cos(time * 0.55 + i * 1.9) * 14;
+    const x = (MOTE_X[i] + Math.sin(time * 0.4 + i * 2.3) * 30 + W) % W;
+    const y = MOTE_Y[i] + Math.cos(time * 0.55 + i * 1.9) * 14;
     const pulse = 0.5 + 0.5 * Math.sin(time * 2.2 + i * 2.7);
     if (night) {
-      ctx.fillStyle = `rgba(255,230,140,${0.25 + pulse * 0.65})`;
-      ctx.beginPath(); ctx.arc(x, y, 2.1, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = `rgba(255,230,140,${pulse * 0.14})`;
-      ctx.beginPath(); ctx.arc(x, y, 7, 0, Math.PI * 2); ctx.fill();
+      // Core (r 2.1) in the low buckets, halo (r 7) offset by 32.
+      moteBuckets[Math.round((0.25 + pulse * 0.65) * 32)].push(x, y, 2.1);
+      moteBuckets[32 + Math.round(pulse * 0.14 * 32)].push(x, y, 7);
     } else {
-      ctx.fillStyle = `rgba(255,252,235,${0.18 + pulse * 0.2})`;
-      ctx.beginPath(); ctx.arc(x, y, 1.5, 0, Math.PI * 2); ctx.fill();
+      moteBuckets[Math.round((0.18 + pulse * 0.2) * 32)].push(x, y, 1.5);
     }
+  }
+  const rgb = night ? '255,230,140' : '255,252,235';
+  for (let b = 0; b < moteBuckets.length; b++) {
+    const dots = moteBuckets[b];
+    if (!dots.length) continue;
+    const alpha = (b >= 32 ? b - 32 : b) / 32;
+    if (alpha <= 0) continue;
+    ctx.fillStyle = `rgba(${rgb},${alpha})`;
+    ctx.beginPath();
+    for (let j = 0; j < dots.length; j += 3) {
+      ctx.moveTo(dots[j] + dots[j + 2], dots[j + 1]);
+      ctx.arc(dots[j], dots[j + 1], dots[j + 2], 0, Math.PI * 2);
+    }
+    ctx.fill();
   }
 }
 
 export function drawBubbles(ctx, bubbles) {
+  if (!bubbles.length) return;
+  // One stroke pass and one fill pass for the whole shoal, alpha
+  // quantised to 1/16 steps so bubbles can share a style.
+  clearBuckets(moteBuckets);
   for (const b of bubbles) {
-    ctx.strokeStyle = `rgba(220,245,255,${b.alpha})`;
+    moteBuckets[Math.min(15, Math.round(b.alpha * 16))].push(b.x, b.y, b.r);
+  }
+  for (let idx = 0; idx < 16; idx++) {
+    const dots = moteBuckets[idx];
+    if (!dots.length) continue;
+    ctx.strokeStyle = `rgba(220,245,255,${idx / 16})`;
     ctx.lineWidth = 1.2;
-    ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2); ctx.stroke();
-    ctx.fillStyle = `rgba(255,255,255,${b.alpha * 0.8})`;
-    ctx.beginPath(); ctx.arc(b.x - b.r * 0.35, b.y - b.r * 0.35, b.r * 0.28, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath();
+    for (let j = 0; j < dots.length; j += 3) {
+      ctx.moveTo(dots[j] + dots[j + 2], dots[j + 1]);
+      ctx.arc(dots[j], dots[j + 1], dots[j + 2], 0, Math.PI * 2);
+    }
+    ctx.stroke();
+    ctx.fillStyle = `rgba(255,255,255,${idx / 16 * 0.8})`;
+    ctx.beginPath();
+    for (let j = 0; j < dots.length; j += 3) {
+      const r = dots[j + 2];
+      ctx.moveTo(dots[j] - r * 0.35 + r * 0.28, dots[j + 1] - r * 0.35);
+      ctx.arc(dots[j] - r * 0.35, dots[j + 1] - r * 0.35, r * 0.28, 0, Math.PI * 2);
+    }
+    ctx.fill();
   }
 }
 

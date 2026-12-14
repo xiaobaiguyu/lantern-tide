@@ -38,25 +38,36 @@ function paintPattern(ctx, sp, len, depth, bend, seed) {
   bodyPath(ctx, len, depth, BODY[sp.shape].nose, bend);
   ctx.clip();
   if (sp.pattern === 'stripes') {
+    // Five rotated bars as one path: same geometry the save/translate/
+    // rotate/fillRect loop painted, one fill instead of five state swaps.
     ctx.fillStyle = c.mark;
+    const cos = Math.cos(0.22), sin = Math.sin(0.22);
+    const hw = len * 0.035, hh = h * 0.7;
+    ctx.beginPath();
     for (let i = 0; i < 5; i++) {
-      const x = len * (0.34 - i * 0.17);
-      ctx.save();
-      ctx.translate(x, bend * (1 + i * 0.25));
-      ctx.rotate(0.22);
-      ctx.fillRect(-len * 0.035, -h * 0.7, len * 0.07, h * 1.4);
-      ctx.restore();
+      const cx = len * (0.34 - i * 0.17);
+      const cy = bend * (1 + i * 0.25);
+      for (const [lx, ly] of [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]]) {
+        const px = cx + lx * cos - ly * sin;
+        const py = cy + lx * sin + ly * cos;
+        if (lx === -hw && ly === -hh) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
     }
+    ctx.fill();
   } else if (sp.pattern === 'spots' || sp.pattern === 'mottle') {
     ctx.fillStyle = c.mark;
+    ctx.globalAlpha = sp.pattern === 'spots' ? 0.85 : 0.4;
     const n = sp.pattern === 'spots' ? 26 : 16;
+    ctx.beginPath();
     for (let i = 0; i < n; i++) {
       const x = (hash(seed + i * 3) - 0.52) * len * 0.92;
       const y = (hash(seed + i * 7) - 0.5) * h * 0.85 + bend * 1.5;
       const r = len * (0.018 + hash(seed + i * 11) * 0.03);
-      ctx.globalAlpha = sp.pattern === 'spots' ? 0.85 : 0.4;
-      ctx.beginPath(); ctx.ellipse(x, y, r * 1.6, r, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.moveTo(x + r * 1.6, y);
+      ctx.ellipse(x, y, r * 1.6, r, 0, 0, Math.PI * 2);
     }
+    ctx.fill();
     ctx.globalAlpha = 1;
   } else if (sp.pattern === 'band') {
     ctx.strokeStyle = c.mark;
@@ -69,13 +80,18 @@ function paintPattern(ctx, sp, len, depth, bend, seed) {
     ctx.strokeStyle = c.mark;
     ctx.lineWidth = Math.max(1, len * 0.008);
     ctx.globalAlpha = 0.55;
+    // All 45 scale arcs in one path, one stroke.
+    ctx.beginPath();
     for (let row = 0; row < 5; row++) {
       for (let col = 0; col < 9; col++) {
         const x = len * (0.4 - col * 0.1) + (row % 2) * len * 0.05;
         const y = -h * 0.34 + row * h * 0.17 + bend * 1.5;
-        ctx.beginPath(); ctx.arc(x, y, len * 0.055, 0.15 * Math.PI, 0.85 * Math.PI); ctx.stroke();
+        ctx.moveTo(x + Math.cos(0.15 * Math.PI) * len * 0.055,
+          y + Math.sin(0.15 * Math.PI) * len * 0.055);
+        ctx.arc(x, y, len * 0.055, 0.15 * Math.PI, 0.85 * Math.PI);
       }
     }
+    ctx.stroke();
     ctx.globalAlpha = 1;
   } else if (sp.pattern === 'glowdots') {
     for (let i = 0; i < 9; i++) {
@@ -90,14 +106,17 @@ function paintPattern(ctx, sp, len, depth, bend, seed) {
     ctx.beginPath(); ctx.arc(-len * 0.3, bend * 2 + h * 0.16, len * 0.07, 0, Math.PI * 2); ctx.fill();
   } else if (sp.pattern === 'plates') {
     ctx.fillStyle = c.mark;
+    ctx.globalAlpha = 0.8;
+    ctx.beginPath();
     for (let i = 0; i < 7; i++) {
       const x = len * (0.36 - i * 0.13);
       const y = bend * (1 + i * 0.2);
-      ctx.beginPath();
       ctx.moveTo(x, y - h * 0.34); ctx.lineTo(x + len * 0.045, y);
       ctx.lineTo(x, y + h * 0.34); ctx.lineTo(x - len * 0.045, y);
-      ctx.closePath(); ctx.globalAlpha = 0.8; ctx.fill(); ctx.globalAlpha = 1;
+      ctx.closePath();
     }
+    ctx.fill();
+    ctx.globalAlpha = 1;
   } else if (sp.pattern === 'shine') {
     const hKey = Math.round(h);
     ctx.fillStyle = cachedGradient(`fish-shine|${hKey}`, () => {

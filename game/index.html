@@ -13,6 +13,16 @@
 <body>
 <canvas id="game" aria-label="Lantern Tide fishing game: aim with the mouse, hold to charge a cast, click on the real bite, hold to reel while reading the tension, sell your catch at the night market and upgrade your gear"></canvas>
 <p id="status" role="status" aria-live="polite"></p>
+<!-- Preload the module graph so the browser fetches it in parallel
+     instead of discovering imports one waterfall round-trip at a time. -->
+<link rel="modulepreload" href="./src/species.js">
+<link rel="modulepreload" href="./src/perf.js">
+<link rel="modulepreload" href="./src/render.js">
+<link rel="modulepreload" href="./src/fish.js">
+<link rel="modulepreload" href="./src/angler.js">
+<link rel="modulepreload" href="./src/ui.js">
+<link rel="modulepreload" href="./src/audio.js">
+<link rel="modulepreload" href="./src/shots.js">
 <script type="module" src="./src/main.js"></script>
 </body>
 </html>
