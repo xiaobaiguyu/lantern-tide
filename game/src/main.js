@@ -2,7 +2,7 @@
 // must read, the tension fight, and the day that turns from dawn to night
 // market. Rendering lives in render.js / angler.js / fish.js / ui.js.
 
-import { SPOTS, BAITS, UPGRADES, SPECIES, speciesById, rollSpecies, rollWeightKg, valueOf } from './species.js';
+import { SPOTS, SCENES, BAITS, UPGRADES, SPECIES, speciesById, rollSpecies, rollWeightKg, valueOf } from './species.js';
 import { drawFish, drawFishShadow } from './fish.js';
 import {
   W, H, WATER_Y, paletteAt, drawSky, drawFarShore, drawWater, drawSurface,
@@ -47,7 +47,7 @@ const fxr = (lo, hi) => lo + fxRand() * (hi - lo);
 export const state = {
   phase: 'title', returnPhase: 'aim', frozen: false,
   time: 0, day: 1, timeOfDay: 0.06,
-  coins: 40, spotIndex: 1, baitIndex: 0, ownedBaits: ['worm'],
+  coins: 1200, spotIndex: 1, sceneIndex: 0, baitIndex: 0, ownedBaits: ['worm'],
   upgrades: { rod: 0, line: 0, lantern: 0, creel: 0 },
   creel: [], log: {}, dayCaught: 0, dayEarned: 0, dayBest: null, totalCaught: 0,
   quest: null, toast: null, lastCatch: null,
@@ -59,17 +59,19 @@ export const state = {
   mouse: { x: 900, y: 300, down: false }, keys: {}, muted: false,
   reelSpin: 0, shake: 0, bendVis: 0.06, bendVel: 0, landedAt: undefined,
   questSwapTimer: 0, pendingDayEnd: false, hooksSeen: 0, splashTimer: 0,
+  streak: 0, bestStreak: 0, anglerStamina: 100, castTrail: [],
 };
-Object.defineProperty(state, 'creelCap', { get() { return 6 + state.upgrades.creel * 4; } });
+Object.defineProperty(state, 'creelCap', { get() { return 10 + state.upgrades.creel * 10; } });
 Object.defineProperty(state, 'spot', { get() { return SPOTS[state.spotIndex]; } });
+Object.defineProperty(state, 'scene', { get() { return SCENES[state.sceneIndex]; } });
 Object.defineProperty(state, 'bait', { get() { return BAITS[state.baitIndex]; } });
 
 const QUESTS = [
-  { text: 'Catch 3 fish', target: 3, reward: 40, kind: 'catch' },
-  { text: 'Earn 150c at market', target: 150, reward: 50, kind: 'earn' },
-  { text: 'Catch a ★★★+ fish', target: 1, reward: 70, kind: 'rare' },
-  { text: 'Catch 2 fish after dusk', target: 2, reward: 60, kind: 'night' },
-  { text: 'Catch 5 fish', target: 5, reward: 80, kind: 'catch' },
+  { text: 'Catch 3 fish', target: 3, reward: 2400, kind: 'catch' },
+  { text: 'Earn 9000c at market', target: 9000, reward: 3000, kind: 'earn' },
+  { text: 'Catch a ★★★+ fish', target: 1, reward: 4200, kind: 'rare' },
+  { text: 'Catch 2 fish after dusk', target: 2, reward: 3600, kind: 'night' },
+  { text: 'Catch 5 fish', target: 5, reward: 4800, kind: 'catch' },
 ];
 let questIndex = 0;
 function nextQuest() {
@@ -91,7 +93,7 @@ function saveGame() {
   try {
     localStorage.setItem(SAVE_KEY, JSON.stringify({
       v: 1, day: state.day, coins: state.coins,
-      spotIndex: state.spotIndex, baitIndex: state.baitIndex,
+      spotIndex: state.spotIndex, sceneIndex: state.sceneIndex, baitIndex: state.baitIndex,
       ownedBaits: state.ownedBaits, upgrades: state.upgrades,
       log: state.log, totalCaught: state.totalCaught,
       // The creel is real money: unsold fish must survive a refresh too.
@@ -115,8 +117,9 @@ function loadGame() {
     const clampInt = (v, lo, hi, fallback) =>
       Number.isFinite(v) ? Math.min(hi, Math.max(lo, Math.round(v))) : fallback;
     state.day = clampInt(s.day, 1, 9999, 1);
-    state.coins = clampInt(s.coins, 0, 999999, 40);
+    state.coins = clampInt(s.coins, 0, 9999999, 1200);
     state.spotIndex = clampInt(s.spotIndex, 0, SPOTS.length - 1, 1);
+    state.sceneIndex = clampInt(s.sceneIndex, 0, SCENES.length - 1, 0);
     state.baitIndex = clampInt(s.baitIndex, 0, BAITS.length - 1, 0);
     if (Array.isArray(s.ownedBaits)) {
       const owned = [...new Set(s.ownedBaits.filter((id) => BAITS.some((b) => b.id === id)))];
@@ -276,7 +279,7 @@ function bobberLands() {
   scheduleBite();
   // The fish that will bite is decided now, and swims in as a shadow.
   state.biteSpecies = rollSpecies(state.spot.id, state.timeOfDay, state.castDist,
-    state.bait, state.upgrades.lantern, rand);
+    state.bait, state.upgrades.lantern, rand, state.scene.id);
   state.approacher = {
     sp: state.biteSpecies,
     // Clamped on-screen: a far cast must not send the shadow off-canvas.
@@ -295,7 +298,7 @@ function scheduleBite() {
   // The very first cast of a career bites fast — nobody learns from staring.
   state.waitTimer = Math.min(7.5, Math.max(1.7, rr(2.6, 6.4) / attract));
   if (state.hooksSeen === 0 && state.totalCaught === 0) {
-    state.waitTimer = Math.min(state.waitTimer, 2.8);
+    state.waitTimer = Math.min(state.waitTimer, 2.4);
   }
   state.secondChanceUsed = false;
   state.waitTotal = state.waitTimer; // the bite forecast reads against this
@@ -308,7 +311,7 @@ function startBite() {
   // The hook window: generous, but not forever. A new angler's first two
   // bites linger a touch longer while the tell is being learned; rare fish
   // never secretly shorten it.
-  state.biteWindow = (state.hooksSeen < 2 ? 1.3 : 1.1)
+  state.biteWindow = (state.hooksSeen < 2 ? 1.5 : 1.15)
     + (state.secondChanceUsed ? 0.25 : 0); // the circle-back bite lingers
   state.biteTimer = state.biteWindow;
   state.hooksSeen++;
@@ -339,14 +342,18 @@ function hookFish() {
     tension: grade === 'perfect' ? 30 : 38,
     stamina: sp.stamina * staminaCut, maxStamina: sp.stamina,
     mode: 'calm', modeTimer: rr(1.6, 3.2), surgeWarn: 0, surging: false,
-    snapGrace: 0, slackTimer: 0, fishY: WATER_Y + 110 + state.spot.depth * 130,
+    snapGrace: 0, slackTimer: 0, escapeRisk: 0, escapeHazard: 0, fishY: WATER_Y + 110 + state.spot.depth * 130,
     fishPhase: rr(0, 9), jump: 0,
   };
   state.phase = 'fighting';
   sfx.hook();
   if (grade === 'perfect' && sfx.perfect) sfx.perfect();
-  burst(state.bobber.x, WATER_Y + 2, 26,
-    grade === 'perfect' ? '#ffd97a' : '#eaf8ff', 170);
+  // The strike moment: rod loads, water erupts, rings race out.
+  state.shake = Math.max(state.shake, grade === 'perfect' ? 0.55 : 0.38);
+  burst(state.bobber.x, WATER_Y + 2, grade === 'perfect' ? 44 : 30,
+    grade === 'perfect' ? '#ffd97a' : '#eaf8ff', 205);
+  ripple(state.bobber.x, WATER_Y + 12, true);
+  ripple(state.bobber.x, WATER_Y + 12, true);
   toast(grade === 'perfect'
     ? `PERFECT HOOK! ${sp.name} is stunned — reel!`
     : grade === 'good' ? `Good hook! ${sp.name} on!`
@@ -354,9 +361,11 @@ function hookFish() {
 }
 
 function loseFish(reason) {
+  state.streak = 0;
   const sp = state.fight?.species || state.biteSpecies;
   if (reason === 'snap') { sfx.snap(); toast('The line snapped! Ease off on the run.', 3); }
   else if (reason === 'slack') { sfx.escape(); toast('Too much slack — it shook the hook.', 3); }
+  else if (reason === 'escape') { sfx.escape(); toast('It shook the hook! Watch the escape risk.', 3); }
   else { sfx.escape(); toast('It slipped away…', 2.4); }
   if (state.bobber) burst(state.bobber.x, WATER_Y + 2, 18, '#dff4ff', 130);
   state.fight = null;
@@ -386,6 +395,16 @@ function landFish() {
   state.lastCatch = caught;
   state.dayCaught++;
   state.totalCaught++;
+  // Hot-streak: consecutive landings pay a small, visible bonus so a good
+  // run feels like a run — and a lost fish visibly ends it.
+  state.streak++;
+  state.bestStreak = Math.max(state.bestStreak, state.streak);
+  caught.streak = state.streak;
+  caught.streakBonus = state.streak >= 2 ? Math.min(1800, (state.streak - 1) * 360) : 0;
+  if (caught.streakBonus) {
+    state.coins += caught.streakBonus;
+    state.dayEarned += caught.streakBonus;
+  }
   if (!state.dayBest || value > state.dayBest.value) state.dayBest = caught;
   if (state.creel.length >= state.creelCap) {
     // Sold on the spot at 80%; the catch card says so plainly instead of
@@ -461,7 +480,8 @@ function buy(id) {
   state.coins -= up.prices[level];
   state.upgrades[up.id]++;
   sfx.buy();
-  toast(`${up.name} level ${state.upgrades[up.id]}!`, 2.6);
+  toast(up.tiers ? `${up.tiers[state.upgrades[up.id]].name}! ${up.tiers[state.upgrades[up.id]].trait}`
+    : `${up.name} level ${state.upgrades[up.id]}!`, 3);
   saveGame();
 }
 
@@ -545,6 +565,8 @@ function update(dt) {
     const t = Math.min(1, b.t);
     b.x = b.sx + (b.tx - b.sx) * t;
     b.y = b.sy + (b.ty - b.sy) * t - Math.sin(t * Math.PI) * (120 + state.power * 130);
+    state.castTrail.push({ x: b.x, y: b.y, a: 1 });
+    if (state.castTrail.length > 26) state.castTrail.shift();
     if (t >= 1) bobberLands();
   }
   if (state.phase === 'waiting') updateWaiting(dt);
@@ -624,6 +646,17 @@ function updateFight(dt) {
   if (f.surgeWarn > 0) f.surgeWarn = Math.max(0, f.surgeWarn - dt);
 
   const rodBonus = 1 + state.upgrades.rod * 0.22;
+  // Angler stamina: cranking drains it, resting refills it; a better rod
+  // is literally easier on the arms. Spent arms reel slower — pace yourself.
+  const staminaMax = 100 + state.upgrades.rod * 25;
+  if (reeling) {
+    state.anglerStamina = Math.max(0,
+      state.anglerStamina - dt * (f.surging ? 13 : 7.5) / rodBonus);
+  } else {
+    state.anglerStamina = Math.min(staminaMax, state.anglerStamina + dt * 11);
+  }
+  const armFactor = state.anglerStamina < 18 ? 0.55
+    : state.anglerStamina < 40 ? 0.8 : 1;
   if (reeling) {
     state.reelSpin += dt * 17;
     if (fxRand() < dt * 13) sfx.reelClick();
@@ -632,7 +665,7 @@ function updateFight(dt) {
     const spentBonus = f.stamina <= 0 ? 1.45 : 1; // a beaten fish comes quietly
     // Combined cap: tired + spent must not turn the endgame into a formality.
     const wearBonus = Math.min(2.2, tiredBonus * spentBonus);
-    const rate = (0.030 + state.upgrades.rod * 0.006) * wearBonus
+    const rate = (0.030 + state.upgrades.rod * 0.006) * wearBonus * armFactor
       * (inSafe ? 1.3 : 0.82) / (0.62 + f.species.fight * 0.5);
     f.distance -= rate * dt * 3.1;
     const rise = (6.5 + f.species.fight * 4.2) * (f.surging ? 2.8 : 1) * (f.mode === 'tired' ? 0.45 : 1);
@@ -657,6 +690,27 @@ function updateFight(dt) {
     f.slackTimer += dt;
     if (f.slackTimer > 2.6) { loseFish('slack'); return; }
   } else f.slackTimer = 0;
+  // Escape risk: fair and readable, never a hidden dice roll. Danger only
+  // builds while you mishandle the fish (over-tight, dead slack, cranking
+  // through a run); gear and bait grip shave it down; safe play decays it.
+  const grip = state.upgrades.rod * 0.16 + state.upgrades.line * 0.2
+    + (state.bait.grip || 0) * 0.18
+    + (f.hookGrade === 'perfect' ? 0.25 : f.hookGrade === 'good' ? 0.1 : 0);
+  let danger = 0;
+  if (f.tension > 85) danger += (f.tension - 85) / 15;
+  if (f.tension < 14 && f.mode !== 'tired') danger += (14 - f.tension) / 14;
+  if (f.surging && reeling) danger += 0.85;
+  danger *= 0.55 + f.species.rarity * 0.16;
+  f.escapeRisk = Math.max(0, Math.min(1, danger * (1 - Math.min(0.75, grip))));
+  if (f.escapeRisk > 0.12) {
+    f.escapeHazard += dt * f.escapeRisk * 0.055;
+    if (rand() < dt * f.escapeRisk * 0.055) {
+      loseFish('escape');
+      return;
+    }
+  } else {
+    f.escapeHazard = Math.max(0, f.escapeHazard - dt * 0.02);
+  }
   setLineTension(f.tension, reeling);
   // The fish itself: depth, jumps near the pier, spray on surges. Spray is
   // timed, not per-frame random, so it reads as one animal thrashing.
@@ -752,7 +806,7 @@ function draw() {
       Math.cos(state.time * 83) * state.shake * 3);
   }
   drawSky(ctx, pal, state.timeOfDay, state.time);
-  drawFarShore(ctx, pal, state.spot.id, state.time);
+  drawFarShore(ctx, pal, state.spot.id, state.time, state.scene.id);
   drawWater(ctx, pal, state.spot, state.time);
   drawAmbientFish(pal);
   drawLanternReflections(ctx, pal, state.spot.id, state.time, state.upgrades.lantern);
@@ -773,10 +827,10 @@ function draw() {
   if (['aim', 'charging', 'waiting', 'bite', 'fighting'].includes(state.phase)) {
     drawDepthRuler(ctx, state);
   }
-  if (state.phase === 'waiting') drawBiteForecast(ctx, state);
+  if (state.phase === 'waiting' || state.phase === 'bite') drawBiteForecast(ctx, state);
   if (state.phase === 'charging') drawPowerMeter(ctx, state.power);
   if (state.phase === 'fighting' && state.fight) {
-    drawTensionMeter(ctx, state.fight, state.time, state.upgrades.line);
+    drawTensionMeter(ctx, state.fight, state.time, state.upgrades.line, state);
   }
   drawHint(ctx, hintText());
   if (state.phase === 'title') drawTitle(ctx, state, state.time);
@@ -910,6 +964,29 @@ function drawCastZones(pal) {
 
 function drawLineAndBobber(tip, pal) {
   const b = state.bobber;
+  // Cast trail: fading beads along the parabola the bobber just flew.
+  for (const p of state.castTrail) {
+    p.a -= 0.045;
+    if (p.a <= 0) continue;
+    ctx.fillStyle = `rgba(255,217,122,${p.a * 0.55})`;
+    ctx.beginPath(); ctx.arc(p.x, p.y, 2.6 * p.a + 0.8, 0, Math.PI * 2); ctx.fill();
+  }
+  state.castTrail = state.castTrail.filter((p) => p.a > 0);
+  // While charging, a dotted preview arc shows where this power lands.
+  if (state.phase === 'charging') {
+    const tx = 468 + state.power * 692;
+    ctx.fillStyle = 'rgba(255,240,200,0.75)';
+    for (let i = 1; i <= 14; i++) {
+      const t = i / 15;
+      const x = tip.x + (tx - tip.x) * t;
+      const y = tip.y + (WATER_Y + 6 - tip.y) * t
+        - Math.sin(t * Math.PI) * (120 + state.power * 130);
+      ctx.beginPath(); ctx.arc(x, y, 2.4, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.strokeStyle = 'rgba(255,217,122,0.8)';
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.ellipse(tx, WATER_Y + 10, 26, 7, 0, 0, Math.PI * 2); ctx.stroke();
+  }
   if (state.phase === 'fighting' && state.fight) {
     const f = state.fight;
     const jumpY = Math.sin(Math.min(1, f.jump) * Math.PI) * 86;
@@ -989,6 +1066,7 @@ function pressAction(p) {
     if (hit(btns.spots[i], p)) { setSpot(i); return; }
   }
   if (hit(btns.bait, p)) { cycleBait(); return; }
+  if (hit(btns.scene, p)) { cycleScene(); return; }
   if (hit(btns.shop, p)) { openPanel('shop'); return; }
   if (hit(btns.log, p)) { openPanel('log'); return; }
   if (p.y < 66) return;
@@ -1026,6 +1104,35 @@ function setSpot(i) {
   spawnAmbient();
   sfx.page();
   toast(`${state.spot.name} — ${state.spot.blurb}`, 2.8);
+  saveGame();
+}
+
+function sellLastCatch() {
+  const c = state.lastCatch;
+  if (!c || c.autoSoldFor || c.soldNow) return;
+  const idx = state.creel.indexOf(c);
+  if (idx === -1) return;
+  state.creel.splice(idx, 1);
+  c.soldNow = c.value;
+  state.coins += c.value;
+  state.dayEarned += c.value;
+  questProgress('earn', c.value);
+  sfx.coin();
+  toast(`Sold ${c.species.name} for ${c.value}c.`, 2.4);
+  saveGame();
+}
+
+function cycleScene() {
+  // The horizon can change between casts, never mid-fight: the fish on the
+  // line belongs to the water it bit in.
+  if (!['aim', 'landed', 'title'].includes(state.phase)) {
+    toast('Land this one first — then we sail.', 1.8);
+    return;
+  }
+  state.sceneIndex = (state.sceneIndex + 1) % SCENES.length;
+  spawnAmbient();
+  sfx.page();
+  toast(`${state.scene.name} — ${state.scene.blurb}`, 3);
   saveGame();
 }
 
@@ -1100,6 +1207,8 @@ window.addEventListener('keydown', (e) => {
   }
   if (key === '1' || key === '2' || key === '3') setSpot(Number(key) - 1);
   if (key === 'q') cycleBait();
+  if (key === 'v') cycleScene();
+  if (key === 's' && state.phase === 'landed') sellLastCatch();
   if (key === 'b') state.phase === 'shop' ? closePanel() : openPanel('shop');
   if (key === 'l') state.phase === 'log' ? closePanel() : openPanel('log');
   if (key === 'escape' && (state.phase === 'shop' || state.phase === 'log')) closePanel();

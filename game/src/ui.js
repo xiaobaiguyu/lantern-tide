@@ -2,7 +2,7 @@
 // hints, the tension meter with its safe band, the catch card, the illustrated
 // log book, and the night-market shop with the day's ledger beside it.
 
-import { SPOTS, BAITS, UPGRADES, SPECIES, rarityStars, phaseName, clockLabel } from './species.js';
+import { SPOTS, SCENES, BAITS, UPGRADES, SPECIES, rarityStars, phaseName, clockLabel } from './species.js';
 import { drawFish } from './fish.js';
 import { W, H, WATER_Y } from './render.js';
 
@@ -83,6 +83,7 @@ export function hudButtons() {
   return {
     spots: SPOTS.map((s, i) => ({ id: 'spot-' + s.id, x: 452 + i * 158, y: 12, w: 150, h: 38 })),
     bait: { id: 'bait', x: 936, y: 12, w: 150, h: 38 },
+    scene: { id: 'scene', x: 24, y: 176, w: 196, h: 38 },
     shop: { id: 'shop', x: 1094, y: 12, w: 82, h: 38 },
     log: { id: 'log', x: 1184, y: 12, w: 82, h: 38 },
   };
@@ -123,6 +124,9 @@ export function drawHUD(ctx, state, pal) {
   // Clock with a little sun/moon dial under the bar, left side.
   drawClock(ctx, state, pal);
   drawRankChip(ctx, state);
+  // World-scene switch, visible from the first screen: four horizons, one tap.
+  drawButton(ctx, btns.scene, `🌍 V ${SCENES[state.sceneIndex].name.split(' · ')[0]} ›`,
+    { fontSize: 15 });
   if (state.quest && !state.quest.done) drawQuest(ctx, state);
   if (state.toast && state.toast.until > state.time) drawToast(ctx, state);
 }
@@ -222,6 +226,33 @@ function drawRankChip(ctx, state) {
 // bait has soaked with how close the shadow has drifted, and names only the
 // shadow's size — the species stays a surprise until the plunge.
 export function drawBiteForecast(ctx, state) {
+  const w = 440, x = (W - w) / 2, y = H - 122;
+  // Strike window: the real remaining hook time as a draining bar, so the
+  // judgement is seen, never guessed.
+  if (state.phase === 'bite') {
+    const left = Math.max(0, Math.min(1,
+      state.biteTimer / Math.max(0.1, state.biteWindow || 1.15)));
+    roundRect(ctx, x, y, w, 52, 14);
+    ctx.fillStyle = 'rgba(40,16,8,0.85)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,150,80,0.95)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.fillStyle = '#ffd94d';
+    ctx.font = `800 20px ${FONT}`;
+    ctx.textAlign = 'center';
+    ctx.fillText('⚡ STRIKE NOW!  Click / SPACE', W / 2, y + 20);
+    ctx.textAlign = 'left';
+    roundRect(ctx, x + 16, y + 32, w - 32, 12, 6);
+    ctx.fillStyle = 'rgba(255,255,255,0.15)';
+    ctx.fill();
+    if (left > 0.01) {
+      roundRect(ctx, x + 16, y + 32, (w - 32) * left, 12, 6);
+      ctx.fillStyle = left > 0.45 ? '#ffd94d' : '#ff7a4d';
+      ctx.fill();
+    }
+    return;
+  }
   const total = Math.max(0.1, state.waitTotal || 1);
   const soaked = Math.min(1, Math.max(0, 1 - state.waitTimer / total));
   const a = state.approacher;
@@ -237,7 +268,6 @@ export function drawBiteForecast(ctx, state) {
         : 'Get ready — any moment!';
   const size = !a ? '' : a.len < 105 ? 'small shadow'
     : a.len < 145 ? 'medium shadow' : 'large shadow';
-  const w = 440, x = (W - w) / 2, y = H - 122;
   roundRect(ctx, x, y, w, 52, 14);
   ctx.fillStyle = 'rgba(8,16,30,0.72)';
   ctx.fill();
@@ -387,7 +417,7 @@ export function drawPowerMeter(ctx, power) {
 // The fight meter: chunky, low on screen, safe band 25-75 marked, surge
 // flashing. The scale is the real snap line (100 + 4 per silk-line level),
 // so an upgraded line visibly buys headroom instead of lying about it.
-export function drawTensionMeter(ctx, fight, time, lineLevel = 0) {
+export function drawTensionMeter(ctx, fight, time, lineLevel = 0, state = null) {
   const snapLine = 100 + lineLevel * 4;
   const w = 640, h = 34, x = (W - w) / 2, y = H - 108;
   ctx.fillStyle = '#eaf2fa';
@@ -487,6 +517,35 @@ export function drawTensionMeter(ctx, fight, time, lineLevel = 0) {
     fight.mode === 'tired'
       ? `FISH STAMINA ${Math.round(staminaLeft * 100)}% · TIRED`
       : `FISH STAMINA ${Math.round(staminaLeft * 100)}%`);
+  // Second row: your arms and the hook's grip — both readable at a glance.
+  if (state) {
+    const cy2 = cy + 21;
+    const armMax = 100 + (state.upgrades?.rod || 0) * 25;
+    const armFrac = Math.min(1, (state.anglerStamina ?? 100) / armMax);
+    const risk = fight.escapeRisk || 0;
+    const bar2 = (bx, frac, color, text) => {
+      roundRect(ctx, bx, cy2, half, 17, 8);
+      ctx.fillStyle = 'rgba(8,16,30,0.78)';
+      ctx.fill();
+      if (frac > 0.02) {
+        ctx.fillStyle = color;
+        roundRect(ctx, bx + 2, cy2 + 2, (half - 4) * Math.min(1, frac), 13, 6);
+        ctx.fill();
+      }
+      ctx.font = `700 12.5px ${FONT}`;
+      ctx.strokeStyle = 'rgba(6,14,24,0.65)';
+      ctx.lineWidth = 3;
+      ctx.strokeText(text, bx + 9, cy2 + 9);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(text, bx + 9, cy2 + 9);
+    };
+    bar2(x, armFrac, armFrac < 0.2 ? '#ff9a7a' : '#7fe0c8',
+      `💪 YOUR STAMINA ${Math.round(armFrac * 100)}%${armFrac < 0.2 ? ' · REST!' : ''}`);
+    bar2(x + half + 16, risk,
+      risk > 0.55 ? '#ff5a3d' : risk > 0.25 ? '#ffb84d' : '#5a7a96',
+      risk > 0.12 ? `⚠ ESCAPE RISK ${Math.round(risk * 100)}% — ease off!`
+        : '🪝 HOOK SECURE');
+  }
 }
 
 export function drawTitle(ctx, state, time) {
@@ -507,15 +566,16 @@ export function drawTitle(ctx, state, time) {
   ctx.fillStyle = '#cfe6f5';
   ctx.fillText('Read the water. Bring home a story.', cx, 268);
   const lines = [
-    'Aim with the mouse · hold to charge the cast · release to throw',
-    'Watch the bite forecast and depth ruler. Nibbles lie — strike the plunge!',
-    'Strike fast for a PERFECT HOOK. Hold to reel; let go when it runs.',
-    'Sell at the market (B), check the log (L), change spot (1·2·3) and bait (Q).',
+    '① HOLD to charge — release to cast far',
+    '② STRIKE when the bobber plunges and glows',
+    '③ HOLD to reel — let go when it runs!',
+    'Sell at the market (B) · log (L) · spots (1·2·3) · bait (Q) · 🌍 world (V): Asia/Europe/Americas/Africa',
   ];
-  ctx.font = `600 19.5px ${FONT}`;
+  ctx.font = `700 23px ${FONT}`;
   lines.forEach((line, i) => {
-    ctx.fillStyle = 'rgba(234,242,250,0.94)';
-    ctx.fillText(line, cx, 428 + i * 32);
+    ctx.fillStyle = i < 3 ? 'rgba(255,233,176,0.97)' : 'rgba(234,242,250,0.85)';
+    ctx.font = i < 3 ? `700 23px ${FONT}` : `600 17px ${FONT}`;
+    ctx.fillText(line, cx, 424 + i * 38);
   });
   const pulse = 0.72 + Math.sin(time * 3.2) * 0.28;
   ctx.font = `700 27px ${FONT}`;
@@ -548,7 +608,8 @@ export function drawCatchCard(ctx, state, time) {
   // Text stack.
   const tx = x + 440;
   ctx.textBaseline = 'middle';
-  if (c.isNewSpecies) badge(ctx, tx, y + 52, 'NEW SPECIES!', '#e8543d');
+  if (c.isNewSpecies) badge(ctx, tx, y + 52, sp.scene ? `🌍 NEW ${sp.scene.toUpperCase()} SIGNATURE!` : 'NEW SPECIES!', '#e8543d');
+  else if (sp.scene) badge(ctx, tx, y + 52, `🌍 ${sp.scene.toUpperCase()} SIGNATURE`, '#2e7d6b');
   else if (c.isRecord) badge(ctx, tx, y + 52, 'NEW RECORD!', '#e8a13d');
   else {
     ctx.fillStyle = '#a9c6de';
@@ -571,17 +632,22 @@ export function drawCatchCard(ctx, state, time) {
   ctx.fillStyle = '#ffd97a';
   ctx.font = `700 24px ${FONT}`;
   ctx.fillText(c.autoSoldFor
-    ? `creel full — sold on the spot for ${c.autoSoldFor}c`
-    : `${c.value} coins at market`, tx + 32, y + 217);
+    ? `creel FULL (${state.creelCap}) — auto-sold 80% for ${c.autoSoldFor}c · B sell/upgrade storage`
+    : `${c.value} coins at market · ${sp.rarity}★ × ${c.kg.toFixed(2)} kg`, tx + 32, y + 217);
   ctx.fillStyle = '#b9d2e6';
   ctx.font = `italic 500 17.5px ${SERIF}`;
   wrapText(ctx, sp.note, tx, y + 262, w - 472, 24);
   ctx.fillStyle = '#8fb3cc';
   ctx.font = `600 16.5px ${FONT}`;
-  ctx.fillText(`Catch #${state.dayCaught} today · creel ${state.creel.length}/${state.creelCap}`, tx, y + h - 58);
+  ctx.fillText(`Catch #${state.dayCaught} today · creel ${state.creel.length}/${state.creelCap}`
+    + (c.streak >= 2 ? ` · 🔥 streak x${c.streak} (+${c.streakBonus}c)` : ''), tx, y + h - 58);
   ctx.fillStyle = 'rgba(255,217,122,0.95)';
   ctx.font = `700 18px ${FONT}`;
-  ctx.fillText('Click / SPACE — cast again', tx, y + h - 28);
+  const creelWorth = state.creel.reduce((s, f) => s + f.value, 0);
+  ctx.fillText(c.soldNow ? `Sold for ${c.soldNow}c · Click / SPACE — cast again`
+    : state.coins + creelWorth >= 1000 && state.totalCaught <= 3
+    ? 'S sell now · Click keep in creel · B shop'
+    : 'S sell now · Click / SPACE keep in creel', tx, y + h - 28);
   ctx.restore();
 }
 
@@ -664,14 +730,17 @@ export function drawShop(ctx, state, time) {
       const level = state.upgrades[up.id];
       ctx.fillStyle = '#eaf2fa';
       ctx.font = `700 21px ${FONT}`;
-      ctx.fillText(up.name, 164, y + 10);
-      const nameW = ctx.measureText(up.name).width;
+      const tierName = up.tiers ? up.tiers[level].name : up.name;
+      ctx.fillText(tierName, 164, y + 10);
+      const nameW = ctx.measureText(tierName).width;
       ctx.fillStyle = '#ffd97a';
       ctx.font = `700 16px ${FONT}`;
       ctx.fillText('●'.repeat(level) + '○'.repeat(up.max - level), 178 + nameW, y + 10);
       ctx.fillStyle = '#a9c6de';
       ctx.font = `500 15.5px ${FONT}`;
-      ctx.fillText(up.blurb, 164, y + 36);
+      ctx.fillText(up.tiers && level < up.max
+        ? `Next: ${up.tiers[level + 1].name} — ${up.tiers[level + 1].trait}`
+        : up.blurb, 164, y + 36);
       const btn = byId['buy-' + up.id];
       if (level >= up.max) drawButton(ctx, btn, 'MAX', { disabled: true });
       else {
@@ -744,7 +813,8 @@ export function drawLog(ctx, state, time) {
   ctx.fillStyle = '#a9c6de';
   ctx.font = `600 17px ${FONT}`;
   const found = Object.keys(state.log).length;
-  ctx.fillText(`${found} of ${SPECIES.length} species met. The rest are still out there, judging you.`, 140, 162);
+  const sigFound = SPECIES.filter((sp) => sp.scene && state.log[sp.id]).length;
+  ctx.fillText(`${found} of ${SPECIES.length} species met · 🌍 regional signatures ${sigFound}/4. The rest are still out there.`, 140, 162);
   const rank = rankOf(state);
   ctx.fillStyle = '#ffd97a';
   ctx.font = `700 16px ${FONT}`;
@@ -757,35 +827,36 @@ export function drawLog(ctx, state, time) {
   const cols = 4;
   SPECIES.forEach((sp, i) => {
     const col = i % cols, row = Math.floor(i / cols);
-    const x = 140 + col * 262, y = 196 + row * 142;
+    const x = 140 + col * 262, y = 188 + row * 106;
     const entry = state.log[sp.id];
-    roundRect(ctx, x, y, 246, 128, 14);
+    roundRect(ctx, x, y, 246, 96, 14);
     ctx.fillStyle = entry ? 'rgba(127,212,232,0.09)' : 'rgba(255,255,255,0.03)';
     ctx.fill();
     ctx.strokeStyle = entry && sp.rarity >= 4 ? 'rgba(255,217,122,0.65)' : 'rgba(180,205,230,0.2)';
     ctx.lineWidth = 1.2;
     ctx.stroke();
     if (entry) {
-      drawFish(ctx, sp, x + 123, y + 46, 150, 1, time * 4 + i, 1, i + 3);
+      drawFish(ctx, sp, x + 123, y + 34, 128, 1, time * 4 + i, 1, i + 3);
       ctx.fillStyle = '#eaf2fa';
-      ctx.font = `700 17.5px ${FONT}`;
+      ctx.font = `700 16.5px ${FONT}`;
       ctx.textAlign = 'center';
-      ctx.fillText(sp.name, x + 123, y + 92);
+      ctx.fillText((sp.scene ? '🌍 ' : '') + sp.name, x + 123, y + 68);
       ctx.fillStyle = '#ffd97a';
-      ctx.font = `600 14.5px ${FONT}`;
-      ctx.fillText(`${rarityStars(sp.rarity)}  ×${entry.count} · best ${entry.bestKg.toFixed(2)} kg`, x + 123, y + 113);
+      ctx.font = `600 13.5px ${FONT}`;
+      ctx.fillText(`${rarityStars(sp.rarity)}  ×${entry.count} · best ${entry.bestKg.toFixed(2)} kg`
+        + (sp.scene ? ` · ${sp.scene}` : ''), x + 123, y + 86);
       ctx.textAlign = 'left';
     } else {
       // A silhouette and a hint: the log is a treasure map.
       drawFish(ctx, { ...sp, pattern: 'none', colors: { back: '#22344c', belly: '#22344c', fin: '#22344c', mark: '#22344c' } },
-        x + 123, y + 46, 150, 1, time * 3 + i, 0.9, i + 3);
+        x + 123, y + 34, 128, 1, time * 3 + i, 0.9, i + 3);
       ctx.fillStyle = '#7e97ad';
-      ctx.font = `700 17.5px ${FONT}`;
+      ctx.font = `700 16.5px ${FONT}`;
       ctx.textAlign = 'center';
-      ctx.fillText('? ? ?', x + 123, y + 92);
-      ctx.font = `600 14px ${FONT}`;
+      ctx.fillText(sp.scene ? `🌍 ${sp.scene} signature` : '? ? ?', x + 123, y + 68);
+      ctx.font = `600 13.5px ${FONT}`;
       const spotNames = sp.spots.map((id) => SPOTS.find((s) => s.id === id).name.split(' ')[0]).join(' · ');
-      ctx.fillText(`${rarityStars(sp.rarity)}  ${spotNames}`, x + 123, y + 113);
+      ctx.fillText(`${rarityStars(sp.rarity)}  ${spotNames}`, x + 123, y + 86);
       ctx.textAlign = 'left';
     }
   });

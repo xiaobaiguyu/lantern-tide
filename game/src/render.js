@@ -123,39 +123,189 @@ function mountainLayer(ctx, baseY, amp, color, seed, time) {
   void time;
 }
 
-export function drawFarShore(ctx, pal, spotId, time) {
-  mountainLayer(ctx, WATER_Y - 58, 118, mix('#5a7a96', '#141f38', pal.dark), 2.1, time);
-  mountainLayer(ctx, WATER_Y - 26, 74, mix('#3d6178', '#0e1830', pal.dark), 5.7, time);
-  // Pagoda on the far point, windows lit as dark falls.
-  const px = 1058, py = WATER_Y - 96;
-  ctx.fillStyle = mix('#2c4a5e', '#0a1226', pal.dark);
-  ctx.fillRect(px - 13, py, 26, 96);
-  for (let i = 0; i < 4; i++) {
-    const wdt = 52 - i * 8;
-    const y = py + 6 + i * 23;
-    ctx.beginPath();
-    ctx.moveTo(px - wdt / 2, y);
-    ctx.quadraticCurveTo(px, y - 13, px + wdt / 2, y);
-    ctx.lineTo(px + wdt / 2 - 5, y + 5);
-    ctx.lineTo(px - wdt / 2 + 5, y + 5);
-    ctx.closePath(); ctx.fill();
-  }
-  ctx.fillRect(px - 1.5, py - 22, 3, 24);
-  if (pal.dark > 0.2) {
-    ctx.fillStyle = `rgba(255,196,96,${0.35 + pal.dark * 0.6})`;
-    for (let i = 0; i < 4; i++) ctx.fillRect(px - 4, py + 14 + i * 23, 8, 9);
-  }
-  // Tree line along the shore.
-  ctx.fillStyle = mix('#2e5a4c', '#0c1c22', pal.dark);
+export function drawFarShore(ctx, pal, spotId, time, sceneId = 'asia') {
+  // Each horizon keeps its own hills: gold dunes, grey roofs, harbor haze.
+  const hillFar = { asia: '#5a7a96', europe: '#6a7a96', americas: '#4a6a8a', africa: '#c8a86a' }[sceneId] || '#5a7a96';
+  const hillNear = { asia: '#3d6178', europe: '#46586e', americas: '#2e4e6e', africa: '#a8824e' }[sceneId] || '#3d6178';
+  mountainLayer(ctx, WATER_Y - 58, sceneId === 'africa' ? 52 : 118,
+    mix(hillFar, '#141f38', pal.dark), 2.1, time);
+  mountainLayer(ctx, WATER_Y - 26, sceneId === 'africa' ? 30 : 74,
+    mix(hillNear, '#0e1830', pal.dark), 5.7, time);
+  drawLandmark(ctx, pal, sceneId, time);
+  // Tree line along the shore (acacias in Africa: flat crowns on thin trunks).
+  ctx.fillStyle = mix(sceneId === 'africa' ? '#6a6e3a' : '#2e5a4c', '#0c1c22', pal.dark);
   for (let x = 330; x < W; x += 26) {
     const hgt = 22 + hash(x) * 30;
-    ctx.beginPath();
-    ctx.moveTo(x, WATER_Y + 2);
-    ctx.lineTo(x + 11, WATER_Y - hgt);
-    ctx.lineTo(x + 22, WATER_Y + 2);
-    ctx.closePath(); ctx.fill();
+    if (sceneId === 'africa') {
+      ctx.fillRect(x + 10, WATER_Y - hgt, 2.4, hgt);
+      ctx.beginPath();
+      ctx.ellipse(x + 11, WATER_Y - hgt - 3, 17, 5.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.beginPath();
+      ctx.moveTo(x, WATER_Y + 2);
+      ctx.lineTo(x + 11, WATER_Y - hgt);
+      ctx.lineTo(x + 22, WATER_Y + 2);
+      ctx.closePath(); ctx.fill();
+    }
   }
   if (spotId === 'channel') drawFarBoat(ctx, pal, time);
+}
+
+// Original landmark silhouettes, one per world scene, lit as dark falls.
+function drawLandmark(ctx, pal, sceneId, time) {
+  const ink = mix('#2c4a5e', '#0a1226', pal.dark);
+  const lit = `rgba(255,196,96,${0.35 + pal.dark * 0.6})`;
+  ctx.fillStyle = ink;
+  if (sceneId === 'europe') {
+    // Iron lattice tower: four legs, two decks, a spire, sparkle at night.
+    const px = 1058, base = WATER_Y, top = WATER_Y - 212;
+    ctx.strokeStyle = ink; ctx.lineWidth = 7;
+    ctx.beginPath();
+    ctx.moveTo(px - 62, base); ctx.quadraticCurveTo(px - 26, base - 110, px - 7, top + 34);
+    ctx.moveTo(px + 62, base); ctx.quadraticCurveTo(px + 26, base - 110, px + 7, top + 34);
+    ctx.stroke();
+    ctx.lineWidth = 3;
+    for (let i = 0; i < 5; i++) {
+      const y = base - 34 - i * 36, half = 52 - i * 9;
+      ctx.beginPath(); ctx.moveTo(px - half, y); ctx.lineTo(px + half, y); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(px - half, y); ctx.lineTo(px + half - 9, y - 36); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(px + half, y); ctx.lineTo(px - half + 9, y - 36); ctx.stroke();
+    }
+    ctx.fillRect(px - 30, base - 108, 60, 7);
+    ctx.fillRect(px - 17, top + 30, 34, 7);
+    ctx.fillRect(px - 2, top, 4, 34);
+    if (pal.dark > 0.2) {
+      ctx.fillStyle = lit;
+      for (let i = 0; i < 26; i++) {
+        const tw = 0.5 + 0.5 * Math.sin(time * 3 + i * 2.3);
+        if (tw > 0.55) ctx.fillRect(px - 44 + hash(i * 7) * 88,
+          base - 190 + hash(i * 11) * 180, 2.6, 2.6);
+      }
+      const beacon = ctx.createRadialGradient(px, top, 0, px, top, 42);
+      beacon.addColorStop(0, 'rgba(255,220,150,0.85)');
+      beacon.addColorStop(1, 'rgba(255,220,150,0)');
+      ctx.fillStyle = beacon;
+      ctx.beginPath(); ctx.arc(px, top, 42, 0, Math.PI * 2); ctx.fill();
+    }
+    // Arched bridge to the left.
+    ctx.strokeStyle = ink; ctx.lineWidth = 6;
+    ctx.beginPath(); ctx.moveTo(560, WATER_Y - 16);
+    ctx.quadraticCurveTo(720, WATER_Y - 58, 880, WATER_Y - 16); ctx.stroke();
+    ctx.lineWidth = 3;
+    for (let i = 0; i < 6; i++) {
+      const x = 600 + i * 48;
+      ctx.beginPath(); ctx.moveTo(x, WATER_Y - 30 - Math.sin(i / 5 * Math.PI) * 18);
+      ctx.lineTo(x, WATER_Y); ctx.stroke();
+    }
+  } else if (sceneId === 'americas') {
+    // Harbor statue on her island, torch up; skyline behind.
+    const px = 1058, base = WATER_Y;
+    ctx.fillStyle = mix('#3d5a72', '#0d1830', pal.dark);
+    for (let i = 0; i < 9; i++) {
+      const bx = 560 + i * 52, bh = 54 + hash(i * 3) * 92;
+      ctx.fillRect(bx, base - bh, 40, bh);
+      if (pal.dark > 0.15) {
+        ctx.fillStyle = lit;
+        for (let wy = base - bh + 8; wy < base - 10; wy += 13) {
+          for (let wx = bx + 6; wx < bx + 34; wx += 11) {
+            if (hash(wx * 3 + wy) > 0.45) ctx.fillRect(wx, wy, 4.5, 6);
+          }
+        }
+        ctx.fillStyle = mix('#3d5a72', '#0d1830', pal.dark);
+      }
+    }
+    ctx.fillStyle = ink;
+    ctx.beginPath(); // island + pedestal
+    ctx.moveTo(px - 64, base); ctx.lineTo(px + 64, base);
+    ctx.lineTo(px + 30, base - 26); ctx.lineTo(px - 30, base - 26);
+    ctx.closePath(); ctx.fill();
+    ctx.fillRect(px - 15, base - 74, 30, 50);
+    // Robed figure: crown spikes, raised torch arm, tablet arm.
+    ctx.beginPath();
+    ctx.moveTo(px - 15, base - 74); ctx.lineTo(px - 6, base - 138);
+    ctx.lineTo(px + 7, base - 138); ctx.lineTo(px + 16, base - 74);
+    ctx.closePath(); ctx.fill();
+    ctx.beginPath(); ctx.arc(px, base - 146, 9, 0, Math.PI * 2); ctx.fill();
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = ink;
+    for (let i = -2; i <= 2; i++) {
+      ctx.beginPath(); ctx.moveTo(px + i * 5, base - 152);
+      ctx.lineTo(px + i * 8, base - 166); ctx.stroke();
+    }
+    ctx.lineWidth = 7;
+    ctx.beginPath(); ctx.moveTo(px + 6, base - 130);
+    ctx.lineTo(px + 34, base - 168); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(px - 7, base - 126);
+    ctx.lineTo(px - 26, base - 108); ctx.stroke();
+    const flame = ctx.createRadialGradient(px + 38, base - 176, 0, px + 38, base - 176, 46);
+    flame.addColorStop(0, 'rgba(255,214,120,0.95)');
+    flame.addColorStop(1, 'rgba(255,160,60,0)');
+    ctx.fillStyle = flame;
+    ctx.beginPath(); ctx.arc(px + 38, base - 176, 46, 0, Math.PI * 2); ctx.fill();
+  } else if (sceneId === 'africa') {
+    // Two pyramids and a sphinx-ish guardian, gold against the dusk.
+    const sand = mix('#b08a4e', '#2a1e10', pal.dark);
+    const sandDark = mix('#8a6a38', '#1c1408', pal.dark);
+    const pyramid = (cx, half, hgt) => {
+      ctx.fillStyle = sand;
+      ctx.beginPath();
+      ctx.moveTo(cx - half, WATER_Y); ctx.lineTo(cx, WATER_Y - hgt);
+      ctx.lineTo(cx, WATER_Y); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = sandDark;
+      ctx.beginPath();
+      ctx.moveTo(cx, WATER_Y - hgt); ctx.lineTo(cx + half, WATER_Y);
+      ctx.lineTo(cx, WATER_Y); ctx.closePath(); ctx.fill();
+    };
+    pyramid(1010, 150, 168);
+    pyramid(1178, 96, 104);
+    pyramid(856, 64, 66);
+    ctx.fillStyle = sandDark; // guardian silhouette
+    ctx.fillRect(700, WATER_Y - 26, 74, 26);
+    ctx.beginPath(); ctx.arc(712, WATER_Y - 38, 15, 0, Math.PI * 2); ctx.fill();
+    ctx.fillRect(698, WATER_Y - 58, 28, 16);
+    // Palm silhouettes.
+    ctx.strokeStyle = mix('#4a5a2e', '#0c1408', pal.dark);
+    ctx.lineWidth = 4;
+    for (const px of [520, 612, 1246]) {
+      ctx.beginPath(); ctx.moveTo(px, WATER_Y);
+      ctx.quadraticCurveTo(px + 8, WATER_Y - 52, px + 18, WATER_Y - 84); ctx.stroke();
+      ctx.lineWidth = 3;
+      for (let i = 0; i < 6; i++) {
+        const a = -0.4 - i * 0.42;
+        ctx.beginPath(); ctx.moveTo(px + 18, WATER_Y - 84);
+        ctx.quadraticCurveTo(px + 18 + Math.cos(a) * 30, WATER_Y - 84 + Math.sin(a) * 26 - 8,
+          px + 18 + Math.cos(a) * 46, WATER_Y - 84 + Math.sin(a) * 34 + 10);
+        ctx.stroke();
+      }
+      ctx.lineWidth = 4;
+    }
+  } else {
+    // Asia: the pagoda on the far point, windows lit as dark falls.
+    const px = 1058, py = WATER_Y - 96;
+    ctx.fillRect(px - 13, py, 26, 96);
+    for (let i = 0; i < 4; i++) {
+      const wdt = 52 - i * 8;
+      const y = py + 6 + i * 23;
+      ctx.beginPath();
+      ctx.moveTo(px - wdt / 2, y);
+      ctx.quadraticCurveTo(px, y - 13, px + wdt / 2, y);
+      ctx.lineTo(px + wdt / 2 - 5, y + 5);
+      ctx.lineTo(px - wdt / 2 + 5, y + 5);
+      ctx.closePath(); ctx.fill();
+    }
+    ctx.fillRect(px - 1.5, py - 22, 3, 24);
+    if (pal.dark > 0.2) {
+      ctx.fillStyle = lit;
+      for (let i = 0; i < 4; i++) ctx.fillRect(px - 4, py + 14 + i * 23, 8, 9);
+    }
+    // Torii gate standing in the shallows.
+    ctx.fillStyle = mix('#a83a2e', '#2a0e0a', pal.dark);
+    ctx.fillRect(618, WATER_Y - 74, 92, 9);
+    ctx.fillRect(630, WATER_Y - 52, 68, 7);
+    ctx.fillRect(638, WATER_Y - 74, 9, 76);
+    ctx.fillRect(681, WATER_Y - 74, 9, 76);
+  }
 }
 
 function drawFarBoat(ctx, pal, time) {

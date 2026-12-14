@@ -33,10 +33,10 @@ then sell the catch at the night market and buy better gear for tomorrow.
 - **Sell and upgrade** at the night market (**B**): rod, silk line, paper
   lantern, woven creel, river shrimp, glow lure. The ledger shows exactly
   what the day was worth.
-- **Log book** (**L**) is an illustrated field guide: 11 species, each with
+- **Log book** (**L**) is an illustrated field guide: 15 species (incl. 4 regional signatures), each with
   its own painted body, habitat, hours and market value — from Pearl Minnow
   to the ★★★★★ Moon Koi that only rises at night.
-- Spots **1·2·3**, bait **Q**, reel in **X**, music **M**, market orders
+- Spots **1·2·3**, bait **Q**, world scene **V** (Asia/Europe/Americas/Africa, each with landmark + signature fish), sell catch now **S**, reel in **X**, music **M**, market orders
   pay bonuses. A fishing day lasts about six minutes; then the next dawn.
   Coins, gear, the creel, the log book, your rank progress and the current
   order persist between visits (localStorage), so tomorrow really is
@@ -59,7 +59,7 @@ Screenshot scenes: `?shot=cover|bite|catch|shop`.
 
 - `game/index.html` — the page; everything it loads lives under `game/`
 - `game/src/main.js` — state, input, cast / bite / fight / day cycle
-- `game/src/species.js` — spots, baits, the 11 species, upgrades, pricing
+- `game/src/species.js` — spots, baits, the 15 species (incl. 4 regional signatures), upgrades, pricing
 - `game/src/fish.js` — each species painted as itself
 - `game/src/render.js` — sky, shore, water, pier, lanterns, weather of light
 - `game/src/angler.js` — the fisher, bending rod, line, bobber
